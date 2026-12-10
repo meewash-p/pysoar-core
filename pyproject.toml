@@ -27,6 +27,10 @@ dependencies = [
 opensoar-bootstrap-admin = "opensoar.bootstrap_admin:main"
 
 [project.optional-dependencies]
+triage = [
+    "langchain[mcp,openai]==1.5.3",
+    "PyYAML>=6,<7",
+]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.25.0",
