@@ -6,7 +6,7 @@ import logging
 import sys
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from opensoar.core.decorators import RegisteredPlaybook, get_playbook_registry
@@ -148,9 +148,14 @@ class PlaybookRegistry:
         return actual == expected
 
     async def sync_to_db(self, session: AsyncSession) -> None:
-        registry = get_playbook_registry()
+        from opensoar.config import settings
 
-        for name, pb in registry.items():
+        if settings.queue_backend == "postgres":
+            # API and PostgreSQL workers can discover the same new playbook together.
+            await session.execute(text("SELECT pg_advisory_xact_lock(781230151, 1)"))
+
+        registry = get_playbook_registry()
+        for name, pb in list(registry.items()):
             result = await session.execute(
                 select(PlaybookDefinition).where(PlaybookDefinition.name == name)
             )

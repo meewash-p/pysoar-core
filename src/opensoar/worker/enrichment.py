@@ -51,10 +51,10 @@ except ImportError:  # pragma: no cover - redis is a declared dep in prod
 #
 # A short-TTL set keyed by ``(type, value, partner)`` prevents the same
 # observable from being enriched twice while a previous task is still running
-# (or has just completed). Redis is used in production; in tests and when
-# Redis is unavailable we fall back to an in-memory dict so enqueue never
-# errors. The TTL is deliberately short — longer caching lives in the
-# integration-level TTL cache (issue #67, wired in via ``should_enrich``).
+# (or has just completed). Celery mode uses Redis with an in-memory fallback;
+# PostgreSQL mode deduplicates through the queue's durable ``dedupe_key``.
+# The TTL is deliberately short — longer caching lives in the integration-level
+# TTL cache (issue #67, wired in via ``should_enrich``).
 
 INFLIGHT_TTL_SECONDS = 300  # 5 minutes
 
@@ -67,9 +67,12 @@ def _inflight_key(obs_type: str, obs_value: str, partner: str | None) -> str:
 
 def _get_redis_client():  # pragma: no cover - exercised only with live Redis
     try:
-        import redis  # type: ignore
-
         from opensoar.config import settings
+
+        if settings.queue_backend == "postgres":
+            return None
+
+        import redis  # type: ignore
 
         return redis.Redis.from_url(settings.redis_url, socket_timeout=0.5)
     # Redis may be missing entirely (ImportError), the URL may be malformed
@@ -205,9 +208,8 @@ async def should_enrich(
     is nothing to cache-skip, so this also returns ``True``.
     """
     try:
-        sources = await _configured_sources_for(
-            session, observable.type, partner
-        )
+        async with session.begin_nested():
+            sources = await _configured_sources_for(session, observable.type, partner)
     # DB read failure while computing the skip-list must degrade to "enqueue"
     # rather than block enrichment. SQLAlchemyError covers driver disconnects,
     # operational errors and query mistakes against the integrations table.
@@ -221,10 +223,10 @@ async def should_enrich(
         # No configured source can cover this observable — nothing to skip.
         return True
 
-    from opensoar.integrations.cache import get_default_cache
+    from opensoar.integrations.cache import get_request_cache
 
     try:
-        cache = get_default_cache()
+        cache = get_request_cache(session)
     # Cache-factory failures are transport/config issues (bad Redis URL,
     # unreachable host, malformed json in the backend). A bug in the factory
     # itself (TypeError, AttributeError) should still surface.
@@ -238,7 +240,7 @@ async def should_enrich(
         # Cache lookup errors we must tolerate: Redis wire errors, socket
         # failures, json decode failures. Anything else (TypeError etc.) is a
         # programming bug and should surface.
-        except (OSError, _RedisError, json.JSONDecodeError) as exc:
+        except (OSError, _RedisError, SQLAlchemyError, json.JSONDecodeError) as exc:
             logger.warning(
                 "should_enrich: cache lookup failed for %s:%s:%s (%s); enqueue",
                 source,
@@ -286,7 +288,11 @@ async def enqueue_enrichment(
             logger.exception("Failed to record enrichment cache skip metric")
         return False
 
-    if not _mark_inflight(observable.type, observable.value, partner):
+    from opensoar.config import settings
+
+    if settings.queue_backend == "celery" and not _mark_inflight(
+        observable.type, observable.value, partner
+    ):
         logger.debug(
             "Enrichment already in-flight for %s:%s; skipping",
             observable.type,
@@ -295,22 +301,39 @@ async def enqueue_enrichment(
         return False
 
     try:
-        enrich_observable_task.delay(
-            str(observable.id),
-            observable.type,
-            observable.value,
-            partner,
+        if settings.queue_backend == "celery":
+            enrich_observable_task.delay(
+                str(observable.id), observable.type, observable.value, partner
+            )
+            return True
+
+        from opensoar.worker.queue import JobEnvelope, enqueue
+
+        queued = await enqueue(
+            session,
+            JobEnvelope(
+                version=1,
+                kind="enrichment",
+                submission_id=uuid.uuid4(),
+                observable_id=observable.id,
+                observable_type=observable.type,
+                observable_value=observable.value,
+                partner=partner,
+            ),
+            priority="low",
+            dedupe_key=_inflight_key(observable.type, observable.value, partner),
         )
-        return True
+        return queued is not None
     # Broker-side failures are the realistic case: TCP errors (ConnectionError
     # / TimeoutError are subclasses of OSError), kombu connection issues, a
     # mis-rendered routing key (KeyError / ValueError). Programming bugs
     # inside ``enrich_observable_task.delay`` itself should surface.
-    except (OSError, ConnectionError, TimeoutError, KeyError, ValueError):
+    except (OSError, ConnectionError, TimeoutError, KeyError, ValueError, SQLAlchemyError):
         logger.exception(
             "Failed to enqueue enrichment task for observable %s", observable.id
         )
-        _clear_inflight(observable.type, observable.value, partner)
+        if settings.queue_backend == "celery":
+            _clear_inflight(observable.type, observable.value, partner)
         return False
 
 

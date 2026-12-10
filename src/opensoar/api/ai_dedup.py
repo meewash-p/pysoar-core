@@ -2,8 +2,9 @@
 
 POST /ai/deduplicate accepts an ``alert_id`` and returns near-duplicate
 candidate alerts ranked by cosine similarity of their embedding vectors.
-Uses the shared Redis-backed enrichment cache (``integrations/cache.py``)
-keyed by alert id so repeated requests avoid a round-trip to the provider.
+Uses the shared enrichment cache (``integrations/cache.py``), backed by
+PostgreSQL in PostgreSQL queue mode and Redis in Celery mode, keyed by alert
+id so repeated requests avoid a round-trip to the provider.
 
 Kept in its own module so it doesn't collide with the parallel PRs that
 also touch ``opensoar.api.ai`` (anomaly detection, recommendations).
@@ -160,8 +161,6 @@ async def deduplicate_alert(
         else float(getattr(settings, "ai_dedup_threshold", 0.85))
     )
 
-    target_vector = await _get_or_compute_embedding(target, client, cache)
-
     # Pull the most recent candidate corpus. Skip the target itself, and limit
     # the corpus to alerts the caller is authorised to see — duplicate hits
     # should never span tenant boundaries.
@@ -181,7 +180,11 @@ async def deduplicate_alert(
         session=session,
     )
     corpus = (await session.execute(corpus_query)).scalars().all()
+    if settings.queue_backend == "postgres":
+        # Release the request connection before cache writes and provider calls.
+        await session.commit()
 
+    target_vector = await _get_or_compute_embedding(target, client, cache)
     scored: list[dict[str, Any]] = []
     for candidate in corpus:
         try:

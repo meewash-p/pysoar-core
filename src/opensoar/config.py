@@ -1,10 +1,18 @@
-from pydantic import model_validator
+from typing import Literal
+
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings
 from sqlalchemy.engine import make_url
 
 
 class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://opensoar:opensoar@localhost:5432/opensoar"
+    queue_backend: Literal["celery", "postgres"] = Field(
+        default="celery",
+        validation_alias=AliasChoices(
+            "OPENSOAR_QUEUE_BACKEND", "QUEUE_BACKEND", "queue_backend"
+        ),
+    )
     redis_url: str = "redis://localhost:6379/0"
     celery_broker_url: str | None = None
     playbook_dirs: str = "playbooks"
@@ -56,6 +64,7 @@ class Settings(BaseSettings):
     incidents_retention_days: int = 730
     activities_retention_days: int = 365
     retention_grace_days: int = 30
+    retention_schedule_enabled: bool = False
 
     @property
     def playbook_directories(self) -> list[str]:

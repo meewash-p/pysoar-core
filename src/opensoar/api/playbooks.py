@@ -152,9 +152,9 @@ async def run_playbook(
     if not pb:
         raise HTTPException(status_code=404, detail="Playbook not loaded in registry")
 
-    from opensoar.worker.tasks import execute_playbook_task
+    from opensoar.config import settings
+    from opensoar.worker.queue import enqueue_playbook
 
-    alert_id = str(run_request.alert_id) if run_request and run_request.alert_id else None
     if run_request and run_request.alert_id:
         alert = (
             await session.execute(select(Alert).where(Alert.id == run_request.alert_id))
@@ -172,9 +172,13 @@ async def run_playbook(
         )
         if analyst is not None and analyst.role != "admin" and pb_def.partner != alert.partner:
             raise HTTPException(status_code=403, detail="Playbook tenant scope does not match alert")
-    task = execute_playbook_task.delay(pb_def.name, alert_id)
+    task_id = await enqueue_playbook(
+        session, pb_def.name, run_request.alert_id if run_request else None
+    )
+    if settings.queue_backend == "postgres":
+        await session.commit()
 
     return {
         "message": f"Playbook '{pb_def.name}' triggered",
-        "celery_task_id": task.id,
+        "celery_task_id": task_id,
     }

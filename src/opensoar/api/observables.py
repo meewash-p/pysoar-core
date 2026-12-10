@@ -205,7 +205,7 @@ async def invalidate_observable_enrichment(
         session=session,
     )
 
-    cache = _cache_module.get_default_cache()
+    cache = _cache_module.get_request_cache(session)
     cleared = await cache.invalidate(source, obs.type, obs.value)
 
     # Remove any stored enrichment entries for this source from the JSONB list.

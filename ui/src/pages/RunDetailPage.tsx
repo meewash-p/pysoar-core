@@ -83,8 +83,8 @@ export function RunDetailPage() {
         </CardContent>
       </Card></StaggerChild>
 
-      {/* Top-level error (if run failed before steps) */}
-      {run.error && run.action_results.length === 0 && (
+      {/* An interrupted run can have recorded actions before the worker stopped. */}
+      {run.error && (run.status === 'interrupted' || run.action_results.length === 0) && (
         <StaggerChild><Card className="mb-6 border-danger/30">
           <CardContent className="bg-danger/5">
             <div className="flex items-start gap-2">

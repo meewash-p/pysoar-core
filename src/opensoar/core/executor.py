@@ -26,6 +26,8 @@ from opensoar.models.playbook_run import PlaybookRun
 
 logger = logging.getLogger(__name__)
 
+INTERRUPTED_RUN_ERROR = "Worker stopped during the run. Review any external effects before rerunning."
+
 
 class PlaybookExecutor:
     def __init__(self, session: AsyncSession):
@@ -39,7 +41,10 @@ class PlaybookExecutor:
         sequence_id: uuid.UUID | None = None,
         sequence_position: int | None = None,
         sequence_total: int | None = None,
+        run_id: uuid.UUID | None = None,
+        celery_task_id: str | None = None,
     ) -> PlaybookRun:
+        durable = run_id is not None
         pb_def = await self.session.execute(
             select(PlaybookDefinition).where(PlaybookDefinition.name == playbook.meta.name)
         )
@@ -67,6 +72,7 @@ class PlaybookExecutor:
         )
 
         run = PlaybookRun(
+            id=run_id or uuid.uuid4(),
             playbook_id=pb_row.id,
             alert_id=alert_id,
             sequence_id=sequence_id,
@@ -75,9 +81,12 @@ class PlaybookExecutor:
             status="running",
             started_at=datetime.now(timezone.utc),
             correlation_id=correlation_id,
+            celery_task_id=celery_task_id,
         )
         self.session.add(run)
         await self.session.flush()
+        if durable:
+            await self.session.commit()
 
         async def record_action(**kwargs: Any) -> None:
             started = kwargs.get("started_at", datetime.now(timezone.utc))
@@ -121,11 +130,16 @@ class PlaybookExecutor:
             )
 
         except asyncio.CancelledError:
-            run.status = "cancelled"
+            run.status = "interrupted" if durable else "cancelled"
+            if durable:
+                run.error = INTERRUPTED_RUN_ERROR
             logger.warning(
-                f"Playbook '{playbook.meta.name}' was cancelled "
+                f"Playbook '{playbook.meta.name}' was "
+                f"{'interrupted' if durable else 'cancelled'} "
                 f"(run={run.id}, correlation_id={correlation_id})"
             )
+            if durable:
+                raise
 
         # Playbooks are arbitrary user code loaded at runtime. Any of its
         # actions can raise anything — the executor's job is to record the
