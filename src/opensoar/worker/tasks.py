@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 from celery import Task
 
+from opensoar.triage.contracts import TRIAGE_PLAYBOOK_NAME, TriageInput
 from opensoar.worker.celery_app import celery_app
 from opensoar.worker.routing import (
     QUEUE_DEFAULT,
@@ -119,6 +120,7 @@ async def _run_playbook(
     sequence_id: uuid.UUID | None = None,
     position: int | None = None,
     total: int | None = None,
+    manual_input: dict | None = None,
 ):
     from opensoar.core.executor import INTERRUPTED_RUN_ERROR
     from opensoar.models.playbook_run import PlaybookRun
@@ -139,6 +141,7 @@ async def _run_playbook(
     return await executor.execute(
         playbook,
         alert_id=alert_id,
+        manual_input=manual_input,
         sequence_id=sequence_id,
         sequence_position=position,
         sequence_total=total,
@@ -152,13 +155,23 @@ async def _execute(
     alert_id: str | None,
     *,
     submission_id: uuid.UUID | None = None,
+    triage_input: TriageInput | None = None,
 ) -> dict:
     from opensoar.config import settings
     from opensoar.core.executor import PlaybookExecutor
     from opensoar.core.registry import PlaybookRegistry
 
     registry = PlaybookRegistry(settings.playbook_directories)
-    playbook = registry.discover().get(playbook_name)
+    playbooks = registry.discover()
+    if playbook_name == TRIAGE_PLAYBOOK_NAME:
+        if triage_input is None or submission_id is None or alert_id is not None:
+            raise ValueError("Start AI triage from an incident")
+        from opensoar.triage.playbook import register
+
+        register()
+    elif triage_input is not None:
+        raise ValueError("Unexpected incident triage input")
+    playbook = playbooks.get(playbook_name)
     if playbook is None:
         raise ValueError(f"Playbook '{playbook_name}' not found in registry")
 
@@ -169,6 +182,7 @@ async def _execute(
             playbook,
             uuid.UUID(alert_id) if alert_id else None,
             submission_id,
+            manual_input=triage_input.model_dump() if triage_input is not None else None,
         )
         return {"run_id": str(run.id), "status": run.status, "error": run.error}
 
@@ -229,11 +243,26 @@ async def _execute_sequence(
     max_retries=3,
     base=_PlaybookRoutedTask,
 )
-def execute_playbook_task(self, playbook_name: str, alert_id: str | None = None) -> dict:
+def execute_playbook_task(
+    self,
+    playbook_name: str,
+    alert_id: str | None = None,
+    *,
+    submission_id: str | None = None,
+    triage_input: dict | None = None,
+) -> dict:
     logger.info(f"Executing playbook '{playbook_name}' (alert_id={alert_id})")
 
     try:
-        result = _run_async(_execute(playbook_name, alert_id))
+        if triage_input is not None:
+            result = _run_async(_execute(
+                playbook_name,
+                alert_id,
+                submission_id=uuid.UUID(submission_id) if submission_id else None,
+                triage_input=TriageInput.model_validate(triage_input),
+            ))
+        else:
+            result = _run_async(_execute(playbook_name, alert_id))
         logger.info(f"Playbook '{playbook_name}' finished: {result}")
         return result
     # Celery task retry path — playbooks execute arbitrary user code so any

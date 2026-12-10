@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     ollama_url: str | None = None
     llm_model: str | None = None
+    triage_agent_dir: str | None = None
+    triage_default_agent: str | None = None
     # Semantic alert deduplication (issue #81).
     ai_embedding_provider: str | None = None
     ai_embedding_model: str | None = None

@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from opensoar.config import settings
+from opensoar.triage.contracts import TRIAGE_PLAYBOOK_NAME, TriageInput
 
 HOT_ENTRYPOINT = "opensoar.hot"
 BACKGROUND_ENTRYPOINT = "opensoar.background"
@@ -28,9 +29,14 @@ class JobEnvelope(BaseModel):
     observable_type: str | None = None
     observable_value: str | None = None
     partner: str | None = None
+    triage_input: TriageInput | None = None
 
     @model_validator(mode="after")
     def validate_kind(self) -> JobEnvelope:
+        if self.triage_input is not None and (
+            self.kind != "playbook" or self.playbook_name != TRIAGE_PLAYBOOK_NAME or self.alert_id
+        ):
+            raise ValueError("Triage input is only valid for incident triage")
         if self.kind == "playbook" and not self.playbook_name:
             raise ValueError("playbook_name is required for playbook jobs")
         if self.kind == "playbook_sequence" and not self.playbook_names:
@@ -81,7 +87,9 @@ async def enqueue(
             driver, settings=_queue_settings()
         ).enqueue(
             entrypoint_for(priority),
-            envelope.model_dump_json().encode(),
+            envelope.model_dump_json(
+                exclude={"triage_input"} if envelope.triage_input is None else None
+            ).encode(),
             priority=priority_for(priority),
             dedupe_key=dedupe_key,
             on_conflict="skip" if dedupe_key else "raise",
@@ -153,3 +161,29 @@ async def enqueue_playbook(
         ),
         priority=queue_for_playbook(playbook_name),
     )
+
+
+async def enqueue_triage(session: AsyncSession, request: TriageInput) -> uuid.UUID:
+    submission_id = uuid.uuid4()
+    if settings.queue_backend == "celery":
+        from opensoar.worker.tasks import execute_playbook_task
+
+        execute_playbook_task.delay(
+            TRIAGE_PLAYBOOK_NAME,
+            submission_id=str(submission_id),
+            triage_input=request.model_dump(mode="json"),
+            priority="low",
+        )
+    else:
+        await enqueue(
+            session,
+            JobEnvelope(
+                version=1,
+                kind="playbook",
+                submission_id=submission_id,
+                playbook_name=TRIAGE_PLAYBOOK_NAME,
+                triage_input=request,
+            ),
+            priority="low",
+        )
+    return submission_id

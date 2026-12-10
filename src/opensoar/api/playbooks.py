@@ -147,6 +147,11 @@ async def run_playbook(
         session=session,
     )
 
+    from opensoar.triage.contracts import TRIAGE_PLAYBOOK_NAME
+
+    if pb_def.name == TRIAGE_PLAYBOOK_NAME:
+        raise HTTPException(status_code=422, detail="Start AI triage from an incident")
+
     registry = get_playbook_registry()
     pb = registry.get(pb_def.name)
     if not pb:

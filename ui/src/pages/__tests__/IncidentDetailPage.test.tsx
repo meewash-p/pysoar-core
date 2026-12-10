@@ -3,7 +3,7 @@ import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/utils'
 import { IncidentDetailPage } from '@/pages/IncidentDetailPage'
-import { api, type Alert, type Incident2 } from '@/api'
+import { api, type Alert, type Incident2, type PlaybookRun } from '@/api'
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
@@ -69,7 +69,8 @@ describe('IncidentDetailPage', () => {
     vi.restoreAllMocks()
     vi.spyOn(api.incidents, 'get').mockResolvedValue(incident)
     vi.spyOn(api.incidents, 'alerts').mockResolvedValue([alertOne])
-    vi.spyOn(api.incidents, 'activities').mockResolvedValue({ activities: [], total: 0 })
+    vi.spyOn(api.incidents, 'timeline').mockResolvedValue({ events: [], total: 0 })
+    vi.spyOn(api.incidents, 'triageAgents').mockResolvedValue({ agents: [], default_agent: null })
     vi.spyOn(api.incidents, 'observables').mockResolvedValue([])
     vi.spyOn(api.analysts, 'list').mockResolvedValue([])
   })
@@ -83,6 +84,46 @@ describe('IncidentDetailPage', () => {
     expect(await screen.findByText('Lateral movement detected')).toBeInTheDocument()
     expect(screen.getByText('Suspicious RDP activity')).toBeInTheDocument()
     expect(await screen.findByText('RDP brute force')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Run triage' })).not.toBeInTheDocument()
+  })
+
+  it('queues the chosen triage agent and refreshes the timeline when the run fails', async () => {
+    vi.mocked(api.incidents.triageAgents).mockResolvedValue({
+      agents: [{ id: 'default', description: 'Default agent' }, { id: 'network', description: 'Network agent' }],
+      default_agent: 'default',
+    })
+    const queueTriage = vi.spyOn(api.incidents, 'triage')
+      .mockResolvedValue({ submission_id: 'submission-1', run_id: 'run-1' })
+    let finishRun!: (run: PlaybookRun) => void
+    const getRun = vi.spyOn(api.runs, 'get').mockImplementation(() => new Promise(resolve => {
+      finishRun = resolve
+    }))
+
+    renderWithProviders(<IncidentDetailPage />, {
+      initialEntries: ['/incidents/inc-1'],
+      routePath: '/incidents/:id',
+    })
+
+    const agent = await screen.findByRole('combobox', { name: 'Triage agent' })
+    expect(agent).toHaveValue('default')
+    await userEvent.selectOptions(agent, 'network')
+    const runButton = screen.getByRole('button', { name: 'Run triage' })
+    await userEvent.click(runButton)
+    expect(queueTriage).toHaveBeenCalledWith('inc-1', 'network')
+    expect(await screen.findByText('Triage queued')).toBeInTheDocument()
+    expect(runButton).toBeDisabled()
+    await waitFor(() => expect(getRun).toHaveBeenCalledWith('run-1'))
+
+    const timelineCalls = vi.mocked(api.incidents.timeline).mock.calls.length
+    finishRun({
+      id: 'run-1', playbook_id: 'pb-1', alert_id: null, sequence_id: null,
+      sequence_position: null, sequence_total: null, status: 'failed',
+      started_at: null, finished_at: '2026-01-01T00:01:00Z', error: 'Agent failed',
+      result: null, action_results: [], created_at: '2026-01-01T00:00:00Z',
+    })
+    expect(await screen.findByText('Triage failed')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'View run' })).toHaveAttribute('href', '/runs/run-1')
+    await waitFor(() => expect(api.incidents.timeline).toHaveBeenCalledTimes(timelineCalls + 1))
   })
 
   it('calls the API to link an alert when a new id is submitted', async () => {

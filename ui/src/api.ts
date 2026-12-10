@@ -599,6 +599,12 @@ export const api = {
       return fetchJSON<{ incidents: Incident2[]; total: number }>(`/incidents${q ? `?${q}` : ''}`)
     },
     get: (id: string) => fetchJSON<Incident2>(`/incidents/${id}`),
+    triageAgents: (id: string) =>
+      fetchJSON<{ agents: { id: string; description: string }[]; default_agent: string | null }>(
+        `/incidents/${id}/triage/agents`,
+      ),
+    triage: (id: string, agentId?: string) =>
+      postJSON<{ submission_id: string; run_id: string }>(`/incidents/${id}/triage`, { agent_id: agentId }),
     create: (data: {
       title: string
       severity?: string

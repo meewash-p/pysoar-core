@@ -84,6 +84,7 @@ async def _handle(envelope: JobEnvelope, attempts: int) -> None:
                 envelope.playbook_name,
                 str(envelope.alert_id) if envelope.alert_id else None,
                 submission_id=envelope.submission_id,
+                triage_input=envelope.triage_input,
             )
         elif envelope.kind == "enrichment":
             await _run_enrichment(envelope)

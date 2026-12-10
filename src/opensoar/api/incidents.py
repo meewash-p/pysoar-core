@@ -285,6 +285,7 @@ async def _trigger_template_playbooks(
     session: AsyncSession, template: IncidentTemplate
 ) -> None:
     """Dispatch the playbooks listed on a template."""
+    from opensoar.triage.contracts import TRIAGE_PLAYBOOK_NAME
     from opensoar.worker.queue import enqueue_playbook
 
     ids: list[uuid.UUID] = []
@@ -301,7 +302,7 @@ async def _trigger_template_playbooks(
     playbooks = {pb.id: pb for pb in result.scalars().all()}
     for pid in ids:
         pb = playbooks.get(pid)
-        if pb is None:
+        if pb is None or pb.name == TRIAGE_PLAYBOOK_NAME:
             continue
         await enqueue_playbook(session, pb.name)
 

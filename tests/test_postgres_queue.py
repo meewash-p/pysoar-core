@@ -108,6 +108,7 @@ async def test_postgres_enqueue_obeys_callers_transaction(session, db_session_fa
     )
 
     dedupe_key = f"queue-probe:{uuid.uuid4()}"
+    payload = envelope.model_dump_json(exclude={"triage_input"}).encode()
     assert await enqueue(session, envelope, dedupe_key=dedupe_key) == str(envelope.submission_id)
     duplicate = JobEnvelope(
         version=1,
@@ -123,7 +124,7 @@ async def test_postgres_enqueue_obeys_callers_transaction(session, db_session_fa
                 "SELECT count(*) FROM opensoar_queue.os_pgqueuer "
                 "WHERE payload = :payload"
             ),
-            {"payload": envelope.model_dump_json().encode()},
+            {"payload": payload},
         )
         assert count == 0
 
@@ -136,13 +137,13 @@ async def test_postgres_enqueue_obeys_callers_transaction(session, db_session_fa
                     "SELECT count(*) FROM opensoar_queue.os_pgqueuer "
                     "WHERE payload = :payload"
                 ),
-                {"payload": envelope.model_dump_json().encode()},
+                {"payload": payload},
             )
             assert count == 1
     finally:
         await session.execute(
             text("DELETE FROM opensoar_queue.os_pgqueuer WHERE payload = :payload"),
-            {"payload": envelope.model_dump_json().encode()},
+            {"payload": payload},
         )
         await session.commit()
 

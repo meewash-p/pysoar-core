@@ -26,7 +26,8 @@ configure_alembic_version_locations(
     plugin_version_locations=plugin_migration_config.version_locations,
 )
 
-if config.config_file_name is not None:
+if config.config_file_name is not None and config.attributes.get("connection") is None:
+    # Keep application loggers when migrations run inside a worker or API process.
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
