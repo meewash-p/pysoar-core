@@ -47,6 +47,7 @@ RUN npm run build
 
 # Opt-in image for the API, UI, and PostgreSQL workers.
 FROM base AS deploy
+RUN uv pip install --system '.[triage]'
 COPY --from=ui-build --chown=opensoar:opensoar /app/dist /app/static
 ENV QUEUE_BACKEND=postgres STATIC_DIR=/app/static
 USER opensoar

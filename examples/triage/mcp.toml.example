@@ -1,0 +1,8 @@
+[servers.inventory]
+url = "https://inventory.example.net/mcp"
+bearer_env = "TRIAGE_INVENTORY_TOKEN"
+
+[servers.inventory.tools.lookup_host]
+argument = "hostname"
+scope = "asset"
+description = "Read the inventory summary for one observed host"

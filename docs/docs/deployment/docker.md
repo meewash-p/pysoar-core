@@ -34,6 +34,8 @@ Celery workers still running, then stop those workers and start the new image
 against the same database. Enable `RETENTION_SCHEDULE_ENABLED=true` only if you
 want the PostgreSQL worker to run the daily retention purge.
 
+The same image supports [optional AI incident triage](incident-triage.md).
+
 ## Services
 
 The standard setup includes:
