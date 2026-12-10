@@ -267,6 +267,55 @@ jobs:
           kubectl -n opensoar logs -l app.kubernetes.io/component=api --tail=200 || true
           kubectl -n opensoar logs -l app.kubernetes.io/component=worker --tail=200 || true
 
+  postgres-deploy-smoke:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: opensoar
+          POSTGRES_PASSWORD: opensoar
+          POSTGRES_DB: opensoar
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Run PostgreSQL deployment without Redis
+        run: |
+          docker build --target deploy -t opensoar-postgres-smoke .
+          install -d -m 755 "$RUNNER_TEMP/smoke-playbooks"
+          cat > "$RUNNER_TEMP/smoke-playbooks/smoke.py" <<'PY'
+          from opensoar import playbook
+
+          @playbook(name="deployment_smoke", trigger="webhook")
+          async def deployment_smoke(alert):
+              return {"smoke": True}
+          PY
+          chmod 644 "$RUNNER_TEMP/smoke-playbooks/smoke.py"
+          docker run -d --name opensoar-postgres-smoke --network host \
+            -e DATABASE_URL=postgresql+asyncpg://opensoar:opensoar@127.0.0.1:5432/opensoar \
+            -e JWT_SECRET=deploy-smoke-jwt-secret-long-enough-for-hs256 \
+            -e API_KEY_SECRET=deploy-smoke-key \
+            -e PLAYBOOK_DIRS=/app/smoke-playbooks \
+            -v "$RUNNER_TEMP/smoke-playbooks:/app/smoke-playbooks:ro" opensoar-postgres-smoke
+          curl --retry 30 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:8000/ > /dev/null
+          curl -fsS -H 'Content-Type: application/json' -d '{"title":"Deployment smoke"}' \
+            http://127.0.0.1:8000/api/v1/webhooks/alerts
+          for attempt in {1..30}; do
+            status=$(docker exec "${{ job.services.postgres.id }}" psql -U opensoar -d opensoar -Atc \
+              "SELECT status FROM playbook_runs WHERE result = '{\"smoke\": true}'::jsonb")
+            if [ "$status" = success ]; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+
+      - name: Print application logs on failure
+        if: failure()
+        run: docker logs opensoar-postgres-smoke
+
   ui-test:
     runs-on: ubuntu-latest
 
@@ -297,7 +346,7 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
-    needs: [test, ui-test, compose-upgrade-smoke, deploy-install-smoke, helm-packaging-smoke, helm-install-smoke]
+    needs: [test, ui-test, compose-upgrade-smoke, deploy-install-smoke, helm-packaging-smoke, helm-install-smoke, postgres-deploy-smoke]
     if: github.event_name == 'push'
     permissions:
       contents: read
@@ -305,7 +354,7 @@ jobs:
 
     strategy:
       matrix:
-        target: [api, worker, migrate, ui]
+        target: [api, worker, migrate, ui, deploy]
 
     steps:
       - uses: actions/checkout@v5
