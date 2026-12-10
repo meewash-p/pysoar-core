@@ -6,6 +6,34 @@ icon: lucide/container
 
 The default OpenSOAR deployment is Docker Compose based.
 
+## PostgreSQL-only image
+
+Build the optional image for an existing PostgreSQL database:
+
+```bash
+docker build --target deploy -t opensoar .
+docker run --name opensoar -p 8000:8000 \
+  -e DATABASE_URL -e JWT_SECRET -e API_KEY_SECRET opensoar
+```
+
+Set `DATABASE_URL` to a `postgresql+asyncpg://` URL and export it alongside
+`JWT_SECRET` and `API_KEY_SECRET`. The image serves the UI and API on port 8000
+and starts the workers. To split them, run the same image with
+`python -m opensoar.runner api` and `python -m opensoar.runner worker`, or use
+`docker compose -f docker-compose.postgres.yml up -d --build`.
+
+Startup runs Alembic and installs the queue schema. Use a database role with
+schema creation privileges and a direct connection or session pooling. For
+Kubernetes, give the image the same environment variables and expose port 8000.
+The existing `/api/v1/health` endpoint reports database status in its response
+body. If your builder always uses the last stage,
+move the `deploy` stage to the end of the Dockerfile in your deployment branch.
+
+To switch an existing deployment, stop job producers, drain Redis with the
+Celery workers still running, then stop those workers and start the new image
+against the same database. Enable `RETENTION_SCHEDULE_ENABLED=true` only if you
+want the PostgreSQL worker to run the daily retention purge.
+
 ## Services
 
 The standard setup includes:

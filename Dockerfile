@@ -45,6 +45,14 @@ RUN npm ci --legacy-peer-deps
 COPY ui/ .
 RUN npm run build
 
+# Opt-in image for the API, UI, and PostgreSQL workers.
+FROM base AS deploy
+COPY --from=ui-build --chown=opensoar:opensoar /app/dist /app/static
+ENV QUEUE_BACKEND=postgres STATIC_DIR=/app/static
+USER opensoar
+EXPOSE 8000
+CMD ["python", "-m", "opensoar.runner"]
+
 FROM nginx:alpine AS ui
 COPY --from=ui-build /app/dist /usr/share/nginx/html
 COPY ui/nginx.conf /etc/nginx/conf.d/default.conf

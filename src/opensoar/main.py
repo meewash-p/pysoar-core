@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import FileResponse
 
@@ -133,7 +134,9 @@ app.include_router(metrics_router)
 load_optional_plugins(app)
 
 # ── Static UI serving (production Docker build) ─────────────────────
-STATIC_DIR = Path(__file__).resolve().parent.parent.parent / "static"
+STATIC_DIR = Path(
+    os.getenv("STATIC_DIR", str(Path(__file__).resolve().parent.parent.parent / "static"))
+).resolve()
 
 if STATIC_DIR.exists():
     logger.info(f"Serving static UI from {STATIC_DIR}")
@@ -142,8 +145,10 @@ if STATIC_DIR.exists():
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
         """SPA fallback — serve index.html for all non-API routes."""
-        file_path = STATIC_DIR / full_path
-        if file_path.is_file():
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        file_path = (STATIC_DIR / full_path).resolve()
+        if file_path.is_relative_to(STATIC_DIR) and file_path.is_file():
             return FileResponse(file_path)
         return FileResponse(STATIC_DIR / "index.html")
 else:
