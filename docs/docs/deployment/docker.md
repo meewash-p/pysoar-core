@@ -8,10 +8,10 @@ The default OpenSOAR deployment is Docker Compose based.
 
 ## PostgreSQL-only image
 
-Build the optional image for an existing PostgreSQL database:
+Build the default image for an existing PostgreSQL database:
 
 ```bash
-docker build --target deploy -t opensoar .
+docker build -t opensoar .
 docker run --name opensoar -p 8000:8000 \
   -e DATABASE_URL -e JWT_SECRET -e API_KEY_SECRET opensoar
 ```
@@ -26,15 +26,15 @@ Startup runs Alembic and installs the queue schema. Use a database role with
 schema creation privileges and a direct connection or session pooling. For
 Kubernetes, give the image the same environment variables and expose port 8000.
 The existing `/api/v1/health` endpoint reports database status in its response
-body. If your builder always uses the last stage,
-move the `deploy` stage to the end of the Dockerfile in your deployment branch.
+body. A 30-second termination grace period gives the API and workers time to drain.
 
 To switch an existing deployment, stop job producers, drain Redis with the
 Celery workers still running, then stop those workers and start the new image
 against the same database. Enable `RETENTION_SCHEDULE_ENABLED=true` only if you
 want the PostgreSQL worker to run the daily retention purge.
 
-The same image supports [optional AI incident triage](incident-triage.md).
+The image includes [optional AI incident triage](incident-triage.md). Set
+`--build-arg INSTALL_TRIAGE=0` to build without the agent dependencies.
 
 ## Services
 

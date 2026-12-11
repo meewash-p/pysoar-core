@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import signal
+from contextlib import nullcontext
 
 from opensoar.config import settings
 
@@ -15,27 +16,51 @@ async def _run(mode: str) -> None:
         return
 
     stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    signals = (signal.SIGTERM, signal.SIGINT)
     if mode == "worker":
-        loop = asyncio.get_running_loop()
-        for sig in (signal.SIGTERM, signal.SIGINT):
+        for sig in signals:
             loop.add_signal_handler(sig, stop.set)
-        await run_workers(stop)
+        try:
+            await run_workers(stop)
+        finally:
+            for sig in signals:
+                loop.remove_signal_handler(sig)
         return
 
     import uvicorn
 
-    server = uvicorn.Server(uvicorn.Config("opensoar.main:app", host="0.0.0.0", port=8000))
+    config = uvicorn.Config(
+        "opensoar.main:app", host="0.0.0.0", port=8000, timeout_graceful_shutdown=25
+    )
     if mode == "api":
-        await server.serve()
+        await uvicorn.Server(config).serve()
         return
 
+    class CombinedServer(uvicorn.Server):
+        def capture_signals(self):
+            # The runner has to notify both consumers before Uvicorn drains HTTP.
+            return nullcontext()
+
+    server = CombinedServer(config)
+
+    def shutdown() -> None:
+        stop.set()
+        server.should_exit = True
+
+    for sig in signals:
+        loop.add_signal_handler(sig, shutdown)
     workers = asyncio.create_task(run_workers(stop))
-    workers.add_done_callback(lambda _: setattr(server, "should_exit", True))
+    workers.add_done_callback(lambda _: shutdown())
     try:
         await server.serve()
     finally:
-        stop.set()
-        await workers
+        shutdown()
+        try:
+            await workers
+        finally:
+            for sig in signals:
+                loop.remove_signal_handler(sig)
 
 
 def main() -> None:

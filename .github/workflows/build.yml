@@ -8,7 +8,6 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: opensoar-hq/opensoar-core
 
 jobs:
   test:
@@ -285,13 +284,16 @@ jobs:
 
       - name: Run PostgreSQL deployment without Redis
         run: |
-          docker build --target deploy -t opensoar-postgres-smoke .
+          docker build -t opensoar-postgres-smoke .
           install -d -m 755 "$RUNNER_TEMP/smoke-playbooks"
           cat > "$RUNNER_TEMP/smoke-playbooks/smoke.py" <<'PY'
+          import asyncio
+
           from opensoar import playbook
 
           @playbook(name="deployment_smoke", trigger="webhook")
           async def deployment_smoke(alert):
+              await asyncio.sleep(5)
               return {"smoke": True}
           PY
           chmod 644 "$RUNNER_TEMP/smoke-playbooks/smoke.py"
@@ -304,13 +306,19 @@ jobs:
           curl --retry 30 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:8000/ > /dev/null
           curl -fsS -H 'Content-Type: application/json' -d '{"title":"Deployment smoke"}' \
             http://127.0.0.1:8000/api/v1/webhooks/alerts
+          status=
           for attempt in {1..30}; do
             status=$(docker exec "${{ job.services.postgres.id }}" psql -U opensoar -d opensoar -Atc \
-              "SELECT status FROM playbook_runs WHERE result = '{\"smoke\": true}'::jsonb")
-            if [ "$status" = success ]; then exit 0; fi
-            sleep 2
+              "SELECT status FROM playbook_runs LIMIT 1")
+            if [ "$status" = running ]; then break; fi
+            sleep 1
           done
-          exit 1
+          test "$status" = running
+          docker stop opensoar-postgres-smoke
+          test "$(docker inspect --format '{{.State.ExitCode}}' opensoar-postgres-smoke)" = 0
+          status=$(docker exec "${{ job.services.postgres.id }}" psql -U opensoar -d opensoar -Atc \
+            "SELECT status FROM playbook_runs WHERE result = '{\"smoke\": true}'::jsonb")
+          test "$status" = success
 
       - name: Print application logs on failure
         if: failure()
@@ -358,6 +366,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+
+      - name: Set image name
+        run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
       - uses: docker/login-action@v4
         with:

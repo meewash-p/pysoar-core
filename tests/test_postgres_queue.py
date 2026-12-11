@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 import uuid
 from unittest.mock import AsyncMock, MagicMock
 
@@ -91,6 +93,44 @@ async def test_worker_failure_exits_without_waiting_for_signal(monkeypatch):
 
     with pytest.raises(RuntimeError, match="queue connection lost"):
         await asyncio.wait_for(postgres._run_lane(postgres.BACKGROUND_ENTRYPOINT, 2, asyncio.Event()), 1)
+
+
+def test_combined_runner_drains_worker_on_sigterm():
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import asyncio
+import os
+import signal
+
+import uvicorn
+
+from opensoar import runner
+from opensoar.worker import postgres
+
+async def prepare():
+    pass
+
+async def worker(stop):
+    await stop.wait()
+    print("worker drained")
+
+async def serve(self, sockets=None):
+    os.kill(os.getpid(), signal.SIGTERM)
+    while not self.should_exit:
+        await asyncio.sleep(0.01)
+
+postgres.prepare_database = prepare
+postgres.run_workers = worker
+uvicorn.Server._serve = serve
+asyncio.run(runner._run("all"))
+"""],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "worker drained" in result.stdout
 
 
 @pytest.mark.asyncio
