@@ -480,19 +480,24 @@ async def _run_enrichment(
     obs_type: str,
     obs_value: str,
     partner: str | None,
+    submission_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     """Execute the enrichment for a single observable inside its own session.
 
     Exceptions from ``_dispatch_enrichments`` are caught here: the status
     flips to ``failed`` but the task returns normally (fire-and-forget).
     """
+    target_id = uuid.UUID(observable_id)
     async with session_factory() as session:
-        obs = await session.get(Observable, uuid.UUID(observable_id))
+        obs = await session.get(Observable, target_id)
         if obs is None:
             logger.warning("Enrichment target %s not found; skipping", observable_id)
             _clear_inflight(obs_type, obs_value, partner)
             return {"status": "missing", "observable_id": observable_id}
+        if submission_id in (obs.enrichment_submissions or ()):
+            return {"status": "already_applied", "observable_id": observable_id}
 
+        status = "complete"
         try:
             new_entries = await _dispatch_enrichments(session, obs)
         # Dispatch failures we must tolerate: DB errors (SQLAlchemyError),
@@ -508,21 +513,29 @@ async def _run_enrichment(
             logger.exception(
                 "Enrichment dispatch failed for %s:%s", obs_type, obs_value
             )
-            obs.enrichment_status = "failed"
-            await session.commit()
-            _clear_inflight(obs_type, obs_value, partner)
-            return {"status": "failed", "observable_id": observable_id}
+            await session.rollback()
+            status, new_entries = "failed", []
 
-        existing = list(obs.enrichments or [])
-        existing.extend(new_entries)
-        obs.enrichments = existing
-        obs.enrichment_status = "complete"
+        # Refresh after I/O so concurrent enrichment edits survive the merge.
+        obs = await session.get(Observable, target_id, with_for_update=True, populate_existing=True)
+        if obs is None:
+            _clear_inflight(obs_type, obs_value, partner)
+            return {"status": "missing", "observable_id": observable_id}
+        applied = obs.enrichment_submissions or []
+        if submission_id in applied:
+            return {"status": "already_applied", "observable_id": observable_id}
+        if submission_id is not None:
+            obs.enrichment_submissions = [*applied, submission_id]
+        obs.enrichments = [*(obs.enrichments or []), *new_entries]
+        obs.enrichment_status = status
 
         await session.commit()
 
     _clear_inflight(obs_type, obs_value, partner)
+    if status == "failed":
+        return {"status": "failed", "observable_id": observable_id}
     return {
-        "status": "complete",
+        "status": status,
         "observable_id": observable_id,
         "entries": len(new_entries),
     }

@@ -142,7 +142,7 @@ async def add_enrichment(
     analyst: Analyst = Depends(require_permission(Permission.OBSERVABLES_MANAGE)),
 ):
     result = await session.execute(
-        select(Observable).where(Observable.id == observable_id)
+        select(Observable).where(Observable.id == observable_id).with_for_update()
     )
     obs = result.scalar_one_or_none()
     if not obs:
@@ -189,7 +189,7 @@ async def invalidate_observable_enrichment(
     before any state changes.
     """
     result = await session.execute(
-        select(Observable).where(Observable.id == observable_id)
+        select(Observable).where(Observable.id == observable_id).with_for_update()
     )
     obs = result.scalar_one_or_none()
     if not obs:

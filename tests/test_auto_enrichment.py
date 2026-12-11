@@ -177,6 +177,35 @@ class TestDuplicateDispatchSuppression:
 
 
 class TestEnrichmentTaskWritesResults:
+    async def test_redelivery_keeps_manual_results_and_later_enrichment(
+        self, session, db_session_factory
+    ):
+        from opensoar.worker import enrichment
+
+        obs = Observable(
+            type="ip", value="192.0.2.57", enrichments=[{"source": "manual"}]
+        )
+        session.add(obs)
+        await session.commit()
+        first, next_job = uuid.uuid4(), uuid.uuid4()
+        with patch.object(
+            enrichment, "_dispatch_enrichments", return_value=[{"source": "virustotal"}]
+        ) as dispatch:
+            for submission_id in (first, next_job, first):
+                await enrichment._run_enrichment(
+                    session_factory=db_session_factory,
+                    observable_id=str(obs.id),
+                    obs_type="ip",
+                    obs_value=obs.value,
+                    partner=None,
+                    submission_id=submission_id,
+                )
+        assert dispatch.await_count == 2
+        await session.refresh(obs)
+        assert [entry["source"] for entry in obs.enrichments] == [
+            "manual", "virustotal", "virustotal"
+        ]
+
     async def test_task_writes_enrichment_and_marks_complete(
         self, session: AsyncSession, db_session_factory
     ):

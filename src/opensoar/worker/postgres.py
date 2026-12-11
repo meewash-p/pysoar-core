@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from opensoar.config import settings
 from opensoar.worker.queue import (
@@ -51,20 +51,17 @@ async def prepare_database() -> None:
 
 
 async def _run_enrichment(envelope: JobEnvelope) -> None:
+    from opensoar.db import async_session
     from opensoar.worker.enrichment import _run_enrichment
 
-    engine = create_async_engine(settings.database_url)
-    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    try:
-        await _run_enrichment(
-            session_factory=factory,
-            observable_id=str(envelope.observable_id),
-            obs_type=envelope.observable_type,
-            obs_value=envelope.observable_value,
-            partner=envelope.partner,
-        )
-    finally:
-        await engine.dispose()
+    await _run_enrichment(
+        session_factory=async_session,
+        observable_id=str(envelope.observable_id),
+        obs_type=envelope.observable_type,
+        obs_value=envelope.observable_value,
+        partner=envelope.partner,
+        submission_id=envelope.submission_id,
+    )
 
 
 async def _handle(envelope: JobEnvelope, attempts: int) -> None:
