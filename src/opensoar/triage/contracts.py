@@ -6,7 +6,9 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from opensoar.auth.rbac import Permission, has_permission
 from opensoar.plugins import iter_plugin_entry_points
 
-TRIAGE_PLAYBOOK_NAME = "agent_triage"
+TRIAGE_TRIGGER = "incident_triage"
+# Keep the broker payload readable by existing workers during upgrades.
+TRIAGE_QUEUE_NAME = "agent_triage"
 TRIAGE_PERMISSIONS = (
     Permission.AI_USE,
     Permission.PLAYBOOKS_EXECUTE,

@@ -11,6 +11,7 @@ from opensoar.auth.jwt import get_current_analyst
 from opensoar.auth.rbac import Permission, require_permission
 from opensoar.models.analyst import Analyst
 from opensoar.models.incident_template import IncidentTemplate
+from opensoar.models.playbook import PlaybookDefinition
 from opensoar.plugins import apply_tenant_access_query, enforce_tenant_access
 from opensoar.schemas.incident_template import (
     IncidentTemplateCreate,
@@ -18,8 +19,21 @@ from opensoar.schemas.incident_template import (
     IncidentTemplateResponse,
     IncidentTemplateUpdate,
 )
+from opensoar.triage.contracts import TRIAGE_TRIGGER
 
 router = APIRouter(prefix="/incident-templates", tags=["incident-templates"])
+
+
+async def _check_template_playbooks(session: AsyncSession, playbook_ids: list[uuid.UUID]) -> None:
+    if playbook_ids and await session.scalar(
+        select(PlaybookDefinition.id)
+        .where(
+            PlaybookDefinition.id.in_(playbook_ids),
+            PlaybookDefinition.trigger_type == TRIAGE_TRIGGER,
+        )
+        .limit(1)
+    ):
+        raise HTTPException(422, "Start AI triage from an incident")
 
 
 @router.get("", response_model=IncidentTemplateList)
@@ -87,6 +101,7 @@ async def create_incident_template(
         request=request,
         session=session,
     )
+    await _check_template_playbooks(session, data.playbook_ids)
     session.add(template)
     await session.commit()
     await session.refresh(template)
@@ -146,6 +161,7 @@ async def update_incident_template(
 
     update_data = update.model_dump(exclude_unset=True)
     if "playbook_ids" in update_data and update_data["playbook_ids"] is not None:
+        await _check_template_playbooks(session, update_data["playbook_ids"])
         update_data["playbook_ids"] = [str(pid) for pid in update_data["playbook_ids"]]
     for field, value in update_data.items():
         setattr(template, field, value)

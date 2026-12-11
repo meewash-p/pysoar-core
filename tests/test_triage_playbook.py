@@ -103,7 +103,7 @@ async def test_triage_applies_one_audited_severity_change_and_comment(
     mock.assert_awaited_once()
 
 
-@pytest.mark.parametrize("reason", ["incomplete", "stale"])
+@pytest.mark.parametrize("reason", ["incomplete", "stale", "incident_description"])
 async def test_triage_only_comments_when_it_cannot_safely_update_severity(
     session, db_session_factory, triage_target, monkeypatch, reason
 ):
@@ -115,7 +115,12 @@ async def test_triage_only_comments_when_it_cannot_safely_update_severity(
                 incident = await edit.get(Incident, incident_id)
                 incident.severity = "critical"
                 await edit.commit()
-        return assessment(incomplete=reason == "incomplete")
+        report = assessment(incomplete=reason == "incomplete")
+        if reason == "incident_description":
+            report.assessment.severity = "low"
+            report.assessment.evidence_refs = ["incident"]
+            report.sources = {"incident": "Incident details"}
+        return report
 
     monkeypatch.setattr(agent, "investigate", investigate)
     await run_triage(payload)

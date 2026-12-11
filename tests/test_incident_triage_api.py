@@ -8,6 +8,7 @@ from sqlalchemy import select, text
 from opensoar.config import settings
 from opensoar.models.activity import Activity
 from opensoar.models.incident import Incident
+from opensoar.models.observable import Observable
 from opensoar.models.playbook_run import PlaybookRun
 from opensoar.worker.queue import run_id_for
 
@@ -88,18 +89,19 @@ async def test_triage_run_executes_and_is_safe_to_redeliver(
     monkeypatch.setattr(settings, "queue_backend", backend)
     monkeypatch.setattr(settings, "playbook_dirs", "")
     monkeypatch.setattr("opensoar.core.decorators._PLAYBOOK_REGISTRY", {})
+    session.add(Observable(incident_id=triage_incident.id, type="ip", value="192.0.2.1"))
+    await session.commit()
     investigate = AsyncMock(
         return_value=agent.AgentReport(
             assessment=agent.TriageAssessment(
                 summary="Correlated events support escalation.",
                 severity="high",
-                evidence_refs=["incident"],
+                evidence_refs=["observable-1"],
                 gaps=[],
                 next_steps=[],
             ),
-            sources={"incident": "Incident details"},
+            sources={"observable-1": "Observable"},
             incomplete=False,
-            profile_digest="fixture",
         )
     )
     monkeypatch.setattr(agent, "investigate", investigate)
@@ -150,3 +152,31 @@ async def test_triage_run_executes_and_is_safe_to_redeliver(
         )
     ).all()
     assert sorted(actions) == ["comment", "severity_change"]
+
+
+async def test_custom_agent_triage_remains_an_ordinary_playbook(
+    client, session, registered_analyst, monkeypatch
+):
+    from opensoar.core.decorators import playbook
+    from opensoar.models.playbook import PlaybookDefinition
+    from opensoar.worker.tasks import _execute
+
+    monkeypatch.setattr(settings, "triage_agent_dir", "")
+    monkeypatch.setattr(settings, "playbook_dirs", "")
+    monkeypatch.setattr("opensoar.core.decorators._PLAYBOOK_REGISTRY", {})
+
+    @playbook(name="agent_triage", trigger="manual")
+    async def custom(_):
+        return {"custom": True}
+
+    result = await _execute("agent_triage", None)
+    assert result["status"] == "success"
+    definition = await session.scalar(
+        select(PlaybookDefinition).where(PlaybookDefinition.name == "agent_triage")
+    )
+    with patch("opensoar.worker.tasks.execute_playbook_task.delay") as delay:
+        response = await client.post(
+            f"/api/v1/playbooks/{definition.id}/run", headers=registered_analyst["headers"], json={}
+        )
+    assert response.status_code == 200
+    delay.assert_called_once_with("agent_triage", None)

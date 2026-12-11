@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from opensoar.config import settings
-from opensoar.triage.contracts import TRIAGE_PLAYBOOK_NAME, TriageInput
+from opensoar.triage.contracts import TRIAGE_QUEUE_NAME, TriageInput
 
 HOT_ENTRYPOINT = "opensoar.hot"
 BACKGROUND_ENTRYPOINT = "opensoar.background"
@@ -34,7 +34,7 @@ class JobEnvelope(BaseModel):
     @model_validator(mode="after")
     def validate_kind(self) -> JobEnvelope:
         if self.triage_input is not None and (
-            self.kind != "playbook" or self.playbook_name != TRIAGE_PLAYBOOK_NAME or self.alert_id
+            self.kind != "playbook" or self.playbook_name != TRIAGE_QUEUE_NAME or self.alert_id
         ):
             raise ValueError("Triage input is only valid for incident triage")
         if self.kind == "playbook" and not self.playbook_name:
@@ -169,7 +169,7 @@ async def enqueue_triage(session: AsyncSession, request: TriageInput) -> uuid.UU
         from opensoar.worker.tasks import execute_playbook_task
 
         execute_playbook_task.delay(
-            TRIAGE_PLAYBOOK_NAME,
+            TRIAGE_QUEUE_NAME,
             submission_id=str(submission_id),
             triage_input=request.model_dump(mode="json"),
             priority="low",
@@ -181,7 +181,7 @@ async def enqueue_triage(session: AsyncSession, request: TriageInput) -> uuid.UU
                 version=1,
                 kind="playbook",
                 submission_id=submission_id,
-                playbook_name=TRIAGE_PLAYBOOK_NAME,
+                playbook_name=TRIAGE_QUEUE_NAME,
                 triage_input=request,
             ),
             priority="low",

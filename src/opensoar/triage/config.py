@@ -49,6 +49,9 @@ class _ToolMetadata(_Metadata):
     argument: Annotated[str, StringConstraints(pattern=r"^[a-zA-Z_][a-zA-Z0-9_]{0,49}$")]
     scope: Literal["asset", "indicator"]
     description: Description
+    response_fields: tuple[
+        Annotated[str, StringConstraints(pattern=r"^[a-zA-Z_][a-zA-Z0-9_-]{0,49}$")], ...
+    ] = Field(min_length=1, max_length=12)
 
 
 class _ServerMetadata(_Metadata):
@@ -98,6 +101,7 @@ class McpTool:
     argument: str
     scope: Literal["asset", "indicator"]
     description: str
+    response_fields: tuple[str, ...]
 
     @property
     def qualified_name(self) -> str:

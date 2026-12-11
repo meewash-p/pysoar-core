@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from pydantic import Field
 
 from opensoar.triage import agent as triage_agent
 from opensoar.triage.config import TriageConfigError, load_profiles
@@ -40,7 +41,8 @@ def configure_mcp(root, *, url="https://inventory.example.test/mcp", argument="h
         'bearer_env = "TRIAGE_INVENTORY_TOKEN"\n'
         "[servers.inventory.tools.lookup_host]\n"
         f'argument = "{argument}"\nscope = "asset"\n'
-        'description = "Read the inventory entry for an observed host"\n',
+        'description = "Read the inventory entry for an observed host"\n'
+        'response_fields = ["role"]\n',
         encoding="utf-8",
     )
 
@@ -51,6 +53,7 @@ def test_profile_resolves_named_skills_and_operator_selected_tools(triage_root):
     assert profile.description == "SOC triage"
     assert profile.skills[0].instructions.startswith("Distinguish observations")
     assert profile.tools[0].qualified_name == "inventory.lookup_host"
+    assert profile.tools[0].response_fields == ("role",)
     (triage_root / "skills" / "phishing" / "SKILL.md").write_text(
         "---\nname: phishing\ndescription: Check reported messages\n---\n"
         "Identify confirmed facts.\n",
@@ -94,8 +97,14 @@ def _script_model(monkeypatch, *tool_calls):
     from langchain_core.messages import AIMessage
 
     class ScriptedModel(GenericFakeChatModel):
+        received: list = Field(default_factory=list)
+
         def bind_tools(self, tools, **kwargs):
             return self
+
+        async def ainvoke(self, input, *args, **kwargs):
+            self.received = input
+            return await super().ainvoke(input, *args, **kwargs)
 
     model = ScriptedModel(
         messages=iter(
@@ -107,6 +116,7 @@ def _script_model(monkeypatch, *tool_calls):
         )
     )
     monkeypatch.setattr(triage_agent, "_chat_model", lambda model_id: model)
+    return model
 
 
 def _assessment(refs):
@@ -137,7 +147,6 @@ async def test_langchain_agent_reads_evidence_then_returns_structured_assessment
     assert not report.incomplete
     assert report.assessment.severity == "high"
     assert report.sources["A1"] == "A1"
-    assert report.profile_digest == profile.digest
 
 
 async def test_agent_rejects_unobserved_citations(triage_root, monkeypatch):
@@ -158,15 +167,17 @@ async def test_mcp_sends_only_an_observed_value_and_attributes_tool_evidence(
     pytest.importorskip("langchain.mcp")
     from fastmcp import Client, FastMCP
     from langchain.mcp import MCPAdapter
+    from langchain_core.messages import ToolMessage
 
     configure_mcp(triage_root)
     calls = []
+    role = "test laptop"
     server = FastMCP("inventory")
 
     @server.tool
     def lookup_host(hostname: str) -> dict:
         calls.append(hostname)
-        return {"role": "test laptop"}
+        return {"role": role, "private_field": "must stay on the MCP server"}
 
     @server.tool
     def not_allowed(hostname: str) -> dict:
@@ -179,7 +190,7 @@ async def test_mcp_sends_only_an_observed_value_and_attributes_tool_evidence(
             Client(server, elicitation_handler=triage_agent._cancel_elicitation)
         ),
     )
-    _script_model(
+    model = _script_model(
         monkeypatch, ("inventory__lookup_host", {"value": "host-a"}), _assessment(["mcp:1"])
     )
 
@@ -192,6 +203,13 @@ async def test_mcp_sends_only_an_observed_value_and_attributes_tool_evidence(
     assert calls == ["host-a"]
     assert not report.incomplete
     assert report.sources["mcp:1"] == "inventory.lookup_host"
+    [response] = [
+        message.content for message in model.received
+        if isinstance(message, ToolMessage) and message.name == "inventory__lookup_host"
+    ]
+    assert "test laptop" in response
+    assert "private_field" not in response
+    assert "must stay on the MCP server" not in response
 
     _script_model(
         monkeypatch, ("inventory__lookup_host", {"value": "192.0.2.1"}), _assessment(["incident"])
@@ -205,3 +223,27 @@ async def test_mcp_sends_only_an_observed_value_and_attributes_tool_evidence(
     assert calls == ["host-a"]
     assert report.incomplete
     assert any("outside the incident scope" in gap for gap in report.assessment.gaps)
+
+    role = "X" * triage_agent.MAX_TOOL_TEXT
+    _script_model(
+        monkeypatch, ("inventory__lookup_host", {"value": "host-a"}), _assessment(["incident"])
+    )
+    report = await triage_agent.investigate(
+        load_profiles(triage_root)["soc"],
+        {"incident": "Reporter details"},
+        indicators=frozenset(),
+        assets=frozenset({"host-a"}),
+    )
+    assert report.incomplete
+    assert "mcp:1" not in report.sources
+
+
+async def test_clipped_evidence_makes_assessment_incomplete(triage_root, monkeypatch):
+    _script_model(monkeypatch, ("read_evidence", {"ref": "A1"}), _assessment(["A1"]))
+    report = await triage_agent.investigate(
+        load_profiles(triage_root)["soc"],
+        {"incident": "Reported incident", "A1": "X" * (triage_agent.MAX_TOOL_TEXT + 1)},
+        indicators=frozenset(),
+        assets=frozenset(),
+    )
+    assert report.incomplete

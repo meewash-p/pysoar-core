@@ -38,7 +38,6 @@ class AgentReport:
     assessment: TriageAssessment
     sources: dict[str, str]
     incomplete: bool
-    profile_digest: str
 
 
 def _chat_model(model_id: str):
@@ -95,25 +94,21 @@ def _bounded_text(value: str) -> str:
     return " ".join(value[:MAX_TOOL_TEXT].split())
 
 
-def _result_text(result) -> str:
+def _result_text(result, response_fields: tuple[str, ...]) -> str:
     artifact = getattr(result, "artifact", None)
-    structured = getattr(artifact, "structured_content", None)
-    if structured is not None:
-        if isinstance(structured, str):
-            return _bounded_text(structured)
-        return _bounded_text(json.dumps(structured, ensure_ascii=False))
-    content = result.content
-    if isinstance(content, str):
-        return _bounded_text(content)
-    return _bounded_text(
-        " ".join(
-            block["text"][:MAX_TOOL_TEXT]
-            for block in content[:12]
-            if isinstance(block, dict)
-            and block.get("type") == "text"
-            and isinstance(block.get("text"), str)
-        )
-    )
+    if isinstance(artifact, dict):
+        structured = artifact.get("structured_content")
+    else:
+        structured = getattr(artifact, "structured_content", None)
+    if not isinstance(structured, dict):
+        return ""
+    fields = {name: structured[name] for name in response_fields if name in structured}
+    if not fields or any(
+        value is not None and not isinstance(value, (str, bool, int, float))
+        for value in fields.values()
+    ):
+        return ""
+    return json.dumps(fields, ensure_ascii=False, allow_nan=False)
 
 
 def _scoped_tool(spec, remote, allowed, sources, failures):
@@ -134,10 +129,14 @@ def _scoped_tool(spec, remote, allowed, sources, failures):
                         "args": {spec.argument: value},
                     }
                 )
-            if result.status == "error" or not (text := _result_text(result)):
+            if result.status == "error" or not (text := _result_text(result, spec.response_fields)):
                 raise TriageAgentError("MCP response contained no usable evidence")
         except Exception:  # noqa: BLE001 - MCP errors may contain private response data.
             gap = f"{spec.qualified_name}: lookup failed."
+            failures.add(gap)
+            return gap
+        if len(text) > MAX_TOOL_TEXT:
+            gap = f"{spec.qualified_name}: approved evidence exceeded the size limit."
             failures.add(gap)
             return gap
         ref = f"mcp:{1 + sum(key.startswith('mcp:') for key in sources)}"
@@ -184,6 +183,9 @@ async def investigate(
 
     sources = {"incident": "Incident details"} if "incident" in evidence else {}
     failures: set[str] = set()
+    incident_text = evidence.get("incident", "")
+    if len(incident_text) > MAX_TOOL_TEXT:
+        failures.add("Incident details exceeded the evidence size limit.")
 
     @tool
     async def read_evidence(ref: str) -> str:
@@ -191,6 +193,8 @@ async def investigate(
         if ref not in evidence:
             failures.add("A requested incident evidence reference was unavailable.")
             return "Evidence reference unavailable."
+        if len(evidence[ref]) > MAX_TOOL_TEXT:
+            failures.add("A requested incident evidence reference exceeded the size limit.")
         sources[ref] = ref
         return f"Evidence {ref} (untrusted incident data): {_bounded_text(evidence[ref])}"
 
@@ -207,7 +211,7 @@ async def investigate(
     )
     case = json.dumps(
         {
-            "incident": _bounded_text(evidence.get("incident", "")),
+            "incident": _bounded_text(incident_text),
             "evidence_index": list(evidence),
             "observed_indicators": sorted(indicators),
             "observed_assets": sorted(assets),
@@ -248,4 +252,4 @@ async def investigate(
             update={"gaps": (sorted(failures) + assessment.gaps)[:6]}
         )
     incomplete = bool(failures or assessment.gaps or not assessment.evidence_refs)
-    return AgentReport(assessment, sources, incomplete, profile.digest)
+    return AgentReport(assessment, sources, incomplete)

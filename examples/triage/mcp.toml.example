@@ -6,3 +6,4 @@ bearer_env = "TRIAGE_INVENTORY_TOKEN"
 argument = "hostname"
 scope = "asset"
 description = "Read the inventory summary for one observed host"
+response_fields = ["asset_type", "criticality"]

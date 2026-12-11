@@ -87,7 +87,7 @@ describe('IncidentDetailPage', () => {
     expect(screen.queryByRole('button', { name: 'Run triage' })).not.toBeInTheDocument()
   })
 
-  it('queues the chosen triage agent and refreshes the timeline when the run fails', async () => {
+  it('queues the chosen agent and explains an incomplete triage result', async () => {
     vi.mocked(api.incidents.triageAgents).mockResolvedValue({
       agents: [{ id: 'default', description: 'Default agent' }, { id: 'network', description: 'Network agent' }],
       default_agent: 'default',
@@ -117,11 +117,11 @@ describe('IncidentDetailPage', () => {
     const timelineCalls = vi.mocked(api.incidents.timeline).mock.calls.length
     finishRun({
       id: 'run-1', playbook_id: 'pb-1', alert_id: null, sequence_id: null,
-      sequence_position: null, sequence_total: null, status: 'failed',
-      started_at: null, finished_at: '2026-01-01T00:01:00Z', error: 'Agent failed',
-      result: null, action_results: [], created_at: '2026-01-01T00:00:00Z',
+      sequence_position: null, sequence_total: null, status: 'success',
+      started_at: null, finished_at: '2026-01-01T00:01:00Z', error: null,
+      result: { outcome: 'incomplete' }, action_results: [], created_at: '2026-01-01T00:00:00Z',
     })
-    expect(await screen.findByText('Triage failed')).toBeInTheDocument()
+    expect(await screen.findByText('Triage incomplete. Severity unchanged.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'View run' })).toHaveAttribute('href', '/runs/run-1')
     await waitFor(() => expect(api.incidents.timeline).toHaveBeenCalledTimes(timelineCalls + 1))
   })

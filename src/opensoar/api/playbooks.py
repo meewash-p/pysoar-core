@@ -47,7 +47,11 @@ async def list_playbooks(
     session: AsyncSession = Depends(get_db),
     analyst: Analyst = Depends(require_permission(Permission.PLAYBOOKS_READ)),
 ):
-    query = select(PlaybookDefinition).order_by(
+    from opensoar.triage.contracts import TRIAGE_TRIGGER
+
+    query = select(PlaybookDefinition).where(
+        PlaybookDefinition.trigger_type.is_distinct_from(TRIAGE_TRIGGER)
+    ).order_by(
         PlaybookDefinition.execution_order,
         PlaybookDefinition.name,
     )
@@ -147,9 +151,9 @@ async def run_playbook(
         session=session,
     )
 
-    from opensoar.triage.contracts import TRIAGE_PLAYBOOK_NAME
+    from opensoar.triage.contracts import TRIAGE_TRIGGER
 
-    if pb_def.name == TRIAGE_PLAYBOOK_NAME:
+    if pb_def.trigger_type == TRIAGE_TRIGGER:
         raise HTTPException(status_code=422, detail="Start AI triage from an incident")
 
     registry = get_playbook_registry()

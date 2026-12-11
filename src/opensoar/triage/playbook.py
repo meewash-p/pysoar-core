@@ -12,7 +12,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from opensoar.config import settings
-from opensoar.core.decorators import action, get_execution_context, playbook
+from opensoar.core.decorators import PlaybookMeta, RegisteredPlaybook, action, get_execution_context
 from opensoar.models.activity import Activity
 from opensoar.models.alert import Alert
 from opensoar.models.analyst import Analyst
@@ -20,7 +20,7 @@ from opensoar.models.incident import Incident
 from opensoar.models.incident_alert import IncidentAlert
 from opensoar.models.observable import Observable
 from opensoar.triage.contracts import (
-    TRIAGE_PLAYBOOK_NAME,
+    TRIAGE_TRIGGER,
     TriageInput,
     has_triage_permissions,
     triage_plugins_supported,
@@ -152,7 +152,13 @@ async def _snapshot(session: AsyncSession, incident: Incident, *, lock: bool = F
         labels=labels,
         indicators=frozenset(indicators),
         assets=frozenset(assets),
-        truncated=len(links) > MAX_ALERTS or len(observables) > MAX_OBSERVABLES,
+        truncated=(
+            len(links) > MAX_ALERTS
+            or len(observables) > MAX_OBSERVABLES
+            or len(incident.title) > 480
+            or len(incident.description or "") > 1200
+            or any(len(alert.title) > 480 or len(alert.source) > 50 for alert in alerts)
+        ),
     )
 
 
@@ -174,7 +180,11 @@ async def _write_outcome(
         proposed = assessment.severity if assessment.severity in SEVERITIES else None
         refs = tuple(ref for ref in assessment.evidence_refs if ref in report.sources)
         stale = current.revision != snapshot.revision
-        enough_evidence = bool(refs) and set(refs) == set(assessment.evidence_refs)
+        corroborated = any(
+            ref != "incident" and (ref in snapshot.evidence or ref.startswith("mcp:"))
+            for ref in refs
+        )
+        enough_evidence = corroborated and set(refs) == set(assessment.evidence_refs)
         if stale:
             outcome = "stale"
             note = "Severity unchanged because the case changed during triage. Run triage again."
@@ -276,10 +286,13 @@ async def run_triage(input_data: object) -> dict[str, str]:
         raise RuntimeError("AI triage could not record the incident outcome.") from None
 
 
-def register() -> None:
-    playbook(
-        name=TRIAGE_PLAYBOOK_NAME,
-        trigger="manual",
+TRIAGE_PLAYBOOK = RegisteredPlaybook(
+    meta=PlaybookMeta(
+        name="opensoar.triage:run_triage",
+        trigger=TRIAGE_TRIGGER,
         priority="low",
         description="Investigate an incident using a configured AI agent and record its assessment.",
-    )(run_triage)
+    ),
+    func=run_triage,
+    module=__name__,
+)

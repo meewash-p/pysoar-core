@@ -10,11 +10,11 @@ concurrent case edit leaves severity as it was. A failed run is visible in Runs.
 1. Copy `examples/triage` into an operator-owned configuration directory.
 2. Set `model` in `agents/soc-triage.md` to an approved OpenAI model that supports
    tool calling. Supply `OPENAI_API_KEY` through your deployment secrets.
-3. Use the existing Dockerfile's `deploy` target. Mount the directory read-only
+3. Use the default deployment image. Mount the directory read-only
    and set `TRIAGE_AGENT_DIR` to the mount path. For example:
 
    ```bash
-   docker build --target deploy -t opensoar .
+   docker build -t opensoar .
    docker run --name opensoar -p 8000:8000 \
      -e DATABASE_URL -e JWT_SECRET -e API_KEY_SECRET -e OPENAI_API_KEY \
      -e TRIAGE_AGENT_DIR=/app/triage \
@@ -48,10 +48,12 @@ names start with `TRIAGE_`.
 Each approved MCP tool accepts one string argument configured by `argument`.
 Use `scope = "asset"` for observed hostnames or IPs and `scope = "indicator"`
 for observed IPs, domains, or hashes. The worker checks the value against the
-current case before calling the tool. Use read-only credentials and endpoints
-that return only information appropriate for incident readers and the model
-provider. Choose small, noninteractive lookup tools. The agent receives selected
-incident and alert fields rather than raw alert payloads or attachments.
+current case before calling the tool. Set `response_fields` on each tool to the
+top-level scalar fields the model provider and incident readers may see.
+The MCP tool must return structured output. Use read-only credentials and
+small, noninteractive lookup tools. Alert evidence uses selected fields.
 
 Reports are attributed to AI triage and include evidence references and an audit
 record. The existing run page tracks execution without storing model transcripts.
+Severity changes require a citation to linked evidence or an approved MCP lookup.
+Incomplete or stale assessments leave the severity unchanged and record a comment.

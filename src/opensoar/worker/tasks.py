@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 from celery import Task
 
-from opensoar.triage.contracts import TRIAGE_PLAYBOOK_NAME, TriageInput
+from opensoar.triage.contracts import TriageInput
 from opensoar.worker.celery_app import celery_app
 from opensoar.worker.routing import (
     QUEUE_DEFAULT,
@@ -161,22 +161,20 @@ async def _execute(
     from opensoar.core.executor import PlaybookExecutor
     from opensoar.core.registry import PlaybookRegistry
 
-    registry = PlaybookRegistry(settings.playbook_directories)
-    playbooks = registry.discover()
-    if playbook_name == TRIAGE_PLAYBOOK_NAME:
-        if triage_input is None or submission_id is None or alert_id is not None:
+    if triage_input is not None:
+        if submission_id is None or alert_id is not None:
             raise ValueError("Start AI triage from an incident")
-        from opensoar.triage.playbook import register
+        from opensoar.triage.playbook import TRIAGE_PLAYBOOK
 
-        register()
-    elif triage_input is not None:
-        raise ValueError("Unexpected incident triage input")
-    playbook = playbooks.get(playbook_name)
-    if playbook is None:
-        raise ValueError(f"Playbook '{playbook_name}' not found in registry")
+        playbook = TRIAGE_PLAYBOOK
+    else:
+        playbooks = PlaybookRegistry(settings.playbook_directories).discover()
+        playbook = playbooks.get(playbook_name)
+        if playbook is None:
+            raise ValueError(f"Playbook '{playbook_name}' not found in registry")
 
     async with _playbook_session(submission_id=submission_id) as session:
-        await registry.sync_to_db(session)
+        await PlaybookRegistry.sync_definitions(session, [playbook])
         run = await _run_playbook(
             PlaybookExecutor(session),
             playbook,
@@ -205,7 +203,9 @@ async def _execute_sequence(
 
     results = []
     async with _playbook_session(session_factory, submission_id=submission_id) as session:
-        await registry.sync_to_db(session)
+        await registry.sync_definitions(
+            session, (playbooks[name] for name in playbook_names if name in playbooks)
+        )
         executor = PlaybookExecutor(session)
 
         for position, name in enumerate(playbook_names, start=1):

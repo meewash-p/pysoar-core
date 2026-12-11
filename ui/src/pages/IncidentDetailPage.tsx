@@ -102,9 +102,18 @@ function IncidentTriageAction({ incidentId }: { incidentId: string }) {
     ?? agents[0]
   if (!selected) return null
 
-  const statusText = unavailable ? 'Triage status unavailable'
-    : status === 'success' ? 'Triage completed'
-    : `Triage ${status && status !== 'pending' ? status : 'queued'}`
+  let statusText = `Triage ${status && status !== 'pending' ? status : 'queued'}`
+  if (unavailable) {
+    statusText = 'Triage status unavailable'
+  } else if (status === 'success') {
+    switch (run.data?.result?.outcome) {
+      case 'updated': statusText = 'Triage completed. Severity updated.'; break
+      case 'confirmed': statusText = 'Triage completed. Severity confirmed.'; break
+      case 'incomplete': statusText = 'Triage incomplete. Severity unchanged.'; break
+      case 'stale': statusText = 'Incident changed during triage. Severity unchanged.'; break
+      default: statusText = 'Triage completed'
+    }
+  }
 
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2">
