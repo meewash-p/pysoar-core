@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select, text
 
 from opensoar.config import settings
+from opensoar.models.action_result import ActionResult
 from opensoar.models.activity import Activity
 from opensoar.models.incident import Incident
 from opensoar.models.observable import Observable
@@ -63,6 +64,51 @@ async def test_triage_submits_only_trusted_incident_context(
     }
 
 
+async def test_ui_provider_enables_builtin_triage(
+    client, registered_admin, triage_incident, monkeypatch
+):
+    monkeypatch.setattr(settings, "triage_agent_dir", None)
+    monkeypatch.setattr(settings, "triage_default_agent", None)
+    monkeypatch.setattr(settings, "openai_api_key", None)
+    headers = registered_admin["headers"]
+    response = await client.post("/api/v1/ai/settings/connections", headers=headers, json={
+        "name": "Gemini", "integration_type": "ai_triage",
+        "config": {
+            "api_key": "test-provider-token",
+            "models": ["google-ai-studio/gemini-2.5-flash", "google-ai-studio/gemini-2.5-pro"],
+            "account_id": "a" * 32,
+        },
+    })
+    assert response.status_code == 201
+    assert "test-provider-token" not in response.text
+
+    path = f"/api/v1/incidents/{triage_incident.id}/triage"
+    listing = await client.get(f"{path}/agents", headers=headers)
+    assert listing.json()["default_agent"] == "soc-triage"
+    assert listing.json()["models"] == [
+        "google-ai-studio/gemini-2.5-flash", "google-ai-studio/gemini-2.5-pro",
+    ]
+    with patch(
+        "opensoar.api.incident_triage.enqueue_triage", return_value=uuid.uuid4()
+    ) as enqueue:
+        rejected = await client.post(path, headers=headers, json={"model": "unconfigured-model"})
+        assert rejected.status_code == 422
+        enqueue.assert_not_awaited()
+        assert (await client.post(path, headers=headers, json={})).status_code == 202
+        selected = await client.post(
+            path, headers=headers, json={"model": "google-ai-studio/gemini-2.5-pro"},
+        )
+        assert selected.status_code == 202
+        assert enqueue.await_args.args[1].model == "google-ai-studio/gemini-2.5-pro"
+
+    response = await client.patch(
+        f"/api/v1/ai/settings/connections/{response.json()['id']}",
+        headers=headers, json={"enabled": False},
+    )
+    assert response.status_code == 200
+    assert (await client.get(f"{path}/agents", headers=headers)).json()["agents"] == []
+
+
 async def test_triage_with_tenant_validator_stops_before_enqueue(
     client, registered_analyst, triage_incident, triage_catalog, monkeypatch
 ):
@@ -91,8 +137,10 @@ async def test_triage_run_executes_and_is_safe_to_redeliver(
     monkeypatch.setattr("opensoar.core.decorators._PLAYBOOK_REGISTRY", {})
     session.add(Observable(incident_id=triage_incident.id, type="ip", value="192.0.2.1"))
     await session.commit()
-    investigate = AsyncMock(
-        return_value=agent.AgentReport(
+    async def record_then_report(*args, trace, **kwargs):
+        with trace.step("Model call: test-model"):
+            pass
+        return agent.AgentReport(
             assessment=agent.TriageAssessment(
                 summary="Correlated events support escalation.",
                 severity="high",
@@ -103,7 +151,8 @@ async def test_triage_run_executes_and_is_safe_to_redeliver(
             sources={"observable-1": "Observable"},
             incomplete=False,
         )
-    )
+
+    investigate = AsyncMock(side_effect=record_then_report)
     monkeypatch.setattr(agent, "investigate", investigate)
     if backend == "postgres":
         await prepare_database()
@@ -144,6 +193,10 @@ async def test_triage_run_executes_and_is_safe_to_redeliver(
     investigate.assert_awaited_once()
     run = await session.get(PlaybookRun, uuid.UUID(body["run_id"]))
     assert run.status == "success"
+    steps = await session.scalars(
+        select(ActionResult.action_name).where(ActionResult.run_id == run.id)
+    )
+    assert set(steps) == {"Model call: test-model", "Investigate incident"}
     await session.refresh(triage_incident)
     assert triage_incident.severity == "high"
     actions = (

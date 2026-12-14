@@ -9,13 +9,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import FileResponse
 
-from opensoar.middleware.metrics import MetricsMiddleware
-from opensoar.middleware.rate_limit import RateLimitMiddleware
-from opensoar.api.ai import router as ai_router
-from opensoar.api.ai_dedup import router as ai_dedup_router
 from opensoar.api.actions import router as actions_router
 from opensoar.api.activities import router as activities_router
 from opensoar.api.admin_retention import router as admin_retention_router
+from opensoar.api.ai import router as ai_router
+from opensoar.api.ai_dedup import router as ai_dedup_router
+from opensoar.api.ai_settings import router as ai_settings_router
 from opensoar.api.alerts import router as alerts_router
 from opensoar.api.api_keys import router as api_keys_router
 from opensoar.api.auth import router as auth_router
@@ -24,6 +23,7 @@ from opensoar.api.health import router as health_router
 from opensoar.api.incident_templates import router as incident_templates_router
 from opensoar.api.incident_triage import router as incident_triage_router
 from opensoar.api.incidents import router as incidents_router
+from opensoar.api.integrations import ai_connections_router
 from opensoar.api.integrations import router as integrations_router
 from opensoar.api.metrics import router as metrics_router
 from opensoar.api.observables import router as observables_router
@@ -35,6 +35,8 @@ from opensoar.core.registry import PlaybookRegistry
 from opensoar.core.triggers import TriggerEngine
 from opensoar.db import async_session
 from opensoar.logging_context import CorrelationIdFilter
+from opensoar.middleware.metrics import MetricsMiddleware
+from opensoar.middleware.rate_limit import RateLimitMiddleware
 from opensoar.plugins import configure_local_auth, initialize_plugin_state, load_optional_plugins
 
 logging.basicConfig(
@@ -123,6 +125,8 @@ app.include_router(incident_templates_router, prefix="/api/v1")
 app.include_router(integrations_router, prefix="/api/v1")
 app.include_router(observables_router, prefix="/api/v1")
 app.include_router(ai_router, prefix="/api/v1")
+app.include_router(ai_settings_router, prefix="/api/v1")
+app.include_router(ai_connections_router, prefix="/api/v1")
 app.include_router(ai_dedup_router, prefix="/api/v1")
 app.include_router(actions_router, prefix="/api/v1")
 app.include_router(api_keys_router, prefix="/api/v1")

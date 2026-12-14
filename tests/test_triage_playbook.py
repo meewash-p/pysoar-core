@@ -8,14 +8,17 @@ from sqlalchemy import select
 
 from opensoar.config import settings
 from opensoar.core.decorators import ExecutionContext, set_execution_context
+from opensoar.integrations.triage_provider import TriageProvider
 from opensoar.models.activity import Activity
 from opensoar.models.alert import Alert
 from opensoar.models.analyst import Analyst
 from opensoar.models.incident import Incident
 from opensoar.models.incident_alert import IncidentAlert
+from opensoar.models.observable import Observable
 from opensoar.triage import agent, config
 from opensoar.triage.contracts import TriageInput
 from opensoar.triage.playbook import run_triage
+from opensoar.triage.policy import TriagePolicy
 
 
 def test_untrusted_agent_path_is_rejected():
@@ -25,9 +28,10 @@ def test_untrusted_agent_path_is_rejected():
 
 @pytest.fixture
 async def triage_target(session, monkeypatch, tmp_path):
-    profile = SimpleNamespace(digest="fixture-digest")
+    profile = config.AgentProfile("soc", "Triage", "openai:original", "Review evidence", (), (), "fixture-digest")
     monkeypatch.setattr(settings, "triage_agent_dir", str(tmp_path))
-    monkeypatch.setattr(config, "load_profiles", lambda _: {"soc": profile})
+    monkeypatch.setattr(settings, "openai_api_key", "test-key")
+    monkeypatch.setattr(config, "load_profiles", lambda *args, **kwargs: {"soc": profile})
     incident = Incident(title="Possible authentication incident", severity="medium")
     alert = Alert(
         title="Authentication anomaly",
@@ -73,12 +77,21 @@ async def incident_activities(session, incident_id):
     return list(result)
 
 
+@pytest.mark.parametrize("model", [None, "deep-model"])
 async def test_triage_applies_one_audited_severity_change_and_comment(
-    session, triage_target, monkeypatch
+    session, triage_target, monkeypatch, model
 ):
     incident_id, payload = triage_target
+    expected_model = model or "original"
+    if model is not None:
+        payload["model"] = model
+        provider = TriageProvider({"api_key": "test-key", "models": ["fast-model", "deep-model"]})
+        monkeypatch.setattr(
+            "opensoar.triage.config.load_triage_provider", AsyncMock(return_value=provider),
+        )
 
-    async def investigate(_profile, evidence, *, indicators, assets):
+    async def investigate(profile, evidence, *, indicators, assets, provider=None, trace=None):
+        assert profile.model == f"openai:{expected_model}"
         assert not session.in_transaction()
         assert "203.0.113.8" in indicators
         assert "never send this private payload" not in repr(evidence)
@@ -97,6 +110,7 @@ async def test_triage_applies_one_audited_severity_change_and_comment(
     assert len(activities) == 2
     comment = next(activity for activity in activities if activity.action == "comment")
     assert comment.metadata_json["profile_digest"] == "fixture-digest"
+    assert comment.metadata_json["model"] == expected_model
     assert comment.metadata_json["requester_id"] == payload["requester_id"]
     assert "warrants investigation" in comment.detail
     assert "warrants investigation" not in repr(result)
@@ -144,3 +158,53 @@ async def test_model_failure_leaves_incident_untouched(session, triage_target, m
     assert "PRIVATE_PROVIDER_PAYLOAD" not in str(error.value)
     assert (await session.get(Incident, incident_id)).severity == "medium"
     assert await incident_activities(session, incident_id) == []
+
+
+async def test_worker_respects_policy_for_queued_run(session, triage_target, monkeypatch):
+    incident_id, payload = triage_target
+    investigate = AsyncMock(return_value=assessment())
+    monkeypatch.setattr(agent, "investigate", investigate)
+    monkeypatch.setattr(
+        "opensoar.triage.playbook.load_policy",
+        AsyncMock(return_value=TriagePolicy(severity_updates=False)),
+    )
+    requester = await session.get(Analyst, uuid.UUID(payload["requester_id"]))
+    requester.role = "viewer"
+    await session.commit()
+
+    with pytest.raises(RuntimeError, match="no longer has permission"):
+        await run_triage(payload)
+    investigate.assert_not_awaited()
+
+    requester.role = "analyst"
+    await session.commit()
+    result = await run_triage(payload)
+    await session.commit()
+    assert result == {"outcome": "comment_only"}
+    assert (await session.get(Incident, incident_id)).severity == "medium"
+
+
+async def test_closed_case_can_review_all_linked_records_without_changing_severity(
+    session, triage_target, monkeypatch,
+):
+    incident_id, payload = triage_target
+    incident = await session.get(Incident, incident_id)
+    incident.status = "closed"
+    alerts = [Alert(title=f"Additional alert {n}", source="test") for n in range(21)]
+    session.add_all(alerts)
+    await session.flush()
+    session.add_all([IncidentAlert(incident_id=incident_id, alert_id=alert.id) for alert in alerts])
+    session.add(Observable(incident_id=incident_id, type="email", value="test@example.net"))
+    session.add(Activity(incident_id=incident_id, action="comment", detail="Analyst note"))
+    await session.commit()
+
+    async def investigate(_profile, evidence, **kwargs):
+        assert sum(ref.startswith("alert-") for ref in evidence) == 22
+        assert "test@example.net" in evidence["observable-1"]
+        assert "Analyst note" in evidence["timeline-1"]
+        return assessment()
+
+    monkeypatch.setattr(agent, "investigate", investigate)
+    assert await run_triage(payload) == {"outcome": "comment_only"}
+    await session.commit()
+    assert incident.severity == "medium"

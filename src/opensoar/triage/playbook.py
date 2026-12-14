@@ -3,15 +3,14 @@ from __future__ import annotations
 import ipaddress
 import re
 import uuid
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import load_only
 
-from opensoar.config import settings
 from opensoar.core.decorators import PlaybookMeta, RegisteredPlaybook, action, get_execution_context
 from opensoar.models.activity import Activity
 from opensoar.models.alert import Alert
@@ -19,20 +18,21 @@ from opensoar.models.analyst import Analyst
 from opensoar.models.incident import Incident
 from opensoar.models.incident_alert import IncidentAlert
 from opensoar.models.observable import Observable
+from opensoar.triage.config import load_catalog
 from opensoar.triage.contracts import (
     TRIAGE_TRIGGER,
     TriageInput,
     has_triage_permissions,
     triage_plugins_supported,
 )
+from opensoar.triage.policy import load_policy
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from opensoar.triage.agent import AgentReport
+    from opensoar.triage.config import AgentProfile
 
-MAX_ALERTS = 20
-MAX_OBSERVABLES = 40
 SEVERITIES = ("low", "medium", "high", "critical")
 _HOST = re.compile(
     r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*"
@@ -46,7 +46,6 @@ class _Snapshot:
     labels: dict[str, str]
     indicators: frozenset[str]
     assets: frozenset[str]
-    truncated: bool
 
 
 def _text(value: str | None, limit: int = 480) -> str:
@@ -68,7 +67,9 @@ def _indicator(kind: str, value: str | None) -> str | None:
     return None
 
 
-async def _target(session: AsyncSession, request: TriageInput, *, lock: bool = False) -> Incident:
+async def _target(
+    session: AsyncSession, request: TriageInput, *, lock: bool = False,
+) -> Incident:
     if not triage_plugins_supported():
         raise RuntimeError("AI triage requires a core deployment without optional plugins.")
     actor = await session.get(Analyst, request.requester_id, populate_existing=True)
@@ -77,8 +78,8 @@ async def _target(session: AsyncSession, request: TriageInput, *, lock: bool = F
     incident = await session.get(
         Incident, request.incident_id, populate_existing=True, with_for_update=lock
     )
-    if incident is None or incident.status == "closed" or incident.archived_at is not None:
-        raise RuntimeError("AI triage requires an open, unarchived incident.")
+    if incident is None or incident.archived_at is not None:
+        raise RuntimeError("AI triage requires an unarchived incident.")
     return incident
 
 
@@ -86,32 +87,52 @@ async def _snapshot(session: AsyncSession, incident: Incident, *, lock: bool = F
     alerts_query = (
         select(IncidentAlert.id, Alert)
         .join(Alert, Alert.id == IncidentAlert.alert_id)
+        .options(load_only(
+            Alert.id, Alert.created_at, Alert.updated_at, Alert.title, Alert.description,
+            Alert.source, Alert.source_id, Alert.severity, Alert.status, Alert.determination,
+            Alert.source_ip, Alert.dest_ip, Alert.hostname, Alert.rule_name, Alert.tags,
+            Alert.assigned_username, Alert.duplicate_count,
+        ))
         .where(IncidentAlert.incident_id == incident.id, Alert.archived_at.is_(None))
         .order_by(Alert.created_at.desc(), IncidentAlert.id)
-        .limit(MAX_ALERTS + 1)
     )
     if lock:
         alerts_query = alerts_query.with_for_update(read=True, of=(IncidentAlert, Alert))
     links = (await session.execute(alerts_query)).all()
-    alerts = [alert for _, alert in links[:MAX_ALERTS]]
+    alerts = [alert for _, alert in links]
+    linked_alert_ids = (
+        select(IncidentAlert.alert_id)
+        .join(Alert, Alert.id == IncidentAlert.alert_id)
+        .where(IncidentAlert.incident_id == incident.id, Alert.archived_at.is_(None))
+    )
     observable_query = (
         select(Observable)
         .where(
             or_(
                 Observable.incident_id == incident.id,
-                Observable.alert_id.in_([alert.id for alert in alerts]),
+                Observable.alert_id.in_(linked_alert_ids),
             )
         )
         .order_by(Observable.created_at.desc(), Observable.id)
-        .limit(MAX_OBSERVABLES + 1)
     )
     if lock:
         observable_query = observable_query.with_for_update(read=True)
     observables = (await session.scalars(observable_query)).all()
+    timeline_query = (
+        select(Activity.id, Activity.updated_at, Activity.created_at, Activity.action, Activity.detail)
+        .where(Activity.incident_id == incident.id, Activity.archived_at.is_(None))
+        .order_by(Activity.created_at.desc(), Activity.id)
+    )
+    if lock:
+        timeline_query = timeline_query.with_for_update(read=True)
+    timeline = (await session.execute(timeline_query)).all()
     evidence = {
         "incident": (
-            f"{_text(incident.title)} | Severity: {_text(incident.severity, 20)}. "
-            f"{_text(incident.description, 1200)}"
+            f"{incident.title} | ID: {incident.id}. Opened: {incident.created_at}. "
+            f"Status: {incident.status}. Severity: {incident.severity}. "
+            f"Assigned to: {incident.assigned_username or 'none'}. "
+            f"Tags: {', '.join(incident.tags or []) or 'none'}.\n"
+            f"{incident.description or ''}"
         ),
     }
     indicators: set[str] = set()
@@ -125,21 +146,31 @@ async def _snapshot(session: AsyncSession, incident: Incident, *, lock: bool = F
         if host:
             assets.add(host)
         evidence[f"alert-{index}"] = (
-            f"{_text(alert.title)} | Source: {_text(alert.source, 50)}. "
-            f"Severity: {_text(alert.severity, 20)}. Status: {_text(alert.status, 20)}. "
-            f"Determination: {_text(alert.determination, 30)}. "
-            f"IPs: {', '.join(sorted(ips)) or 'none'}. Host: {host or 'none'}."
+            f"{alert.title} | Source: {alert.source}. Source ID: {alert.source_id or 'none'}. "
+            f"Received: {alert.created_at}. Rule: {alert.rule_name or 'none'}. "
+            f"Severity: {alert.severity}. Status: {alert.status}. Determination: {alert.determination}. "
+            f"Source IP: {alert.source_ip or 'none'}. Destination IP: {alert.dest_ip or 'none'}. "
+            f"Host: {host or 'none'}. Assigned to: {alert.assigned_username or 'none'}. "
+            f"Occurrences: {alert.duplicate_count}. Tags: {', '.join(alert.tags or []) or 'none'}.\n"
+            f"{alert.description or ''}"
         )
         labels[f"alert-{index}"] = f"Alert {alert.id}"
-    for index, observable in enumerate(observables[:MAX_OBSERVABLES], 1):
+    for index, observable in enumerate(observables, 1):
         value = _indicator(observable.type, observable.value)
         if value:
             if observable.type == "hostname":
                 assets.add(value)
             else:
                 indicators.add(value)
-            evidence[f"observable-{index}"] = f"{observable.type}: {value}"
-            labels[f"observable-{index}"] = f"Observable {observable.id}"
+        evidence[f"observable-{index}"] = (
+            f"{observable.type}: {observable.value}. Source: {observable.source or 'none'}. "
+            f"Enrichment status: {observable.enrichment_status}. "
+            f"Tags: {', '.join(observable.tags or []) or 'none'}."
+        )
+        labels[f"observable-{index}"] = f"Observable {observable.id}"
+    for index, entry in enumerate(timeline, 1):
+        evidence[f"timeline-{index}"] = f"{entry.created_at} | {entry.action}\n{entry.detail or ''}"
+        labels[f"timeline-{index}"] = f"Timeline entry {entry.id}"
     return _Snapshot(
         revision=(
             incident.updated_at,
@@ -147,18 +178,12 @@ async def _snapshot(session: AsyncSession, incident: Incident, *, lock: bool = F
             incident.severity,
             tuple((link_id, alert.id, alert.updated_at) for link_id, alert in links),
             tuple((observable.id, observable.updated_at) for observable in observables),
+            tuple((entry.id, entry.updated_at) for entry in timeline),
         ),
         evidence=evidence,
         labels=labels,
         indicators=frozenset(indicators),
         assets=frozenset(assets),
-        truncated=(
-            len(links) > MAX_ALERTS
-            or len(observables) > MAX_OBSERVABLES
-            or len(incident.title) > 480
-            or len(incident.description or "") > 1200
-            or any(len(alert.title) > 480 or len(alert.source) > 50 for alert in alerts)
-        ),
     )
 
 
@@ -167,11 +192,12 @@ async def _write_outcome(
     request: TriageInput,
     run_id: uuid.UUID,
     comment_id: uuid.UUID,
-    profile_digest: str,
+    profile: AgentProfile,
     snapshot: _Snapshot,
     report: AgentReport,
 ) -> dict[str, str]:
     async with session.begin_nested():
+        policy = await load_policy(session)
         incident = await _target(session, request, lock=True)
         if await session.get(Activity, comment_id) is not None:
             return {"outcome": "already_recorded"}
@@ -181,16 +207,22 @@ async def _write_outcome(
         refs = tuple(ref for ref in assessment.evidence_refs if ref in report.sources)
         stale = current.revision != snapshot.revision
         corroborated = any(
-            ref != "incident" and (ref in snapshot.evidence or ref.startswith("mcp:"))
+            ref.startswith(("alert-", "observable-", "mcp:"))
             for ref in refs
         )
         enough_evidence = corroborated and set(refs) == set(assessment.evidence_refs)
         if stale:
             outcome = "stale"
             note = "Severity unchanged because the case changed during triage. Run triage again."
-        elif report.incomplete or snapshot.truncated or not enough_evidence or proposed is None:
+        elif incident.status == "closed":
+            outcome = "comment_only"
+            note = "Severity unchanged because this incident is closed."
+        elif report.incomplete or not enough_evidence or proposed is None:
             outcome = "incomplete"
             note = "Severity unchanged because the evidence or assessment was incomplete."
+        elif not policy.severity_updates:
+            outcome = "comment_only"
+            note = "Severity unchanged because AI severity updates are disabled."
         elif proposed == incident.severity:
             outcome = "confirmed"
             note = f"Severity confirmed as {proposed}."
@@ -231,7 +263,8 @@ async def _write_outcome(
                     "run_id": str(run_id),
                     "requester_id": str(request.requester_id),
                     "agent_id": request.agent_id,
-                    "profile_digest": profile_digest,
+                    "profile_digest": profile.digest,
+                    "model": profile.model.removeprefix("openai:"),
                     "outcome": outcome,
                 },
             )
@@ -242,8 +275,7 @@ async def _write_outcome(
 
 @action(name="Investigate incident", timeout=100, retries=0)
 async def run_triage(input_data: object) -> dict[str, str]:
-    from opensoar.triage.agent import investigate
-    from opensoar.triage.config import load_profiles
+    from opensoar.triage.agent import TriageTrace, investigate
 
     ctx = get_execution_context()
     if ctx is None or ctx.session is None or ctx.alert_id is not None:
@@ -252,13 +284,6 @@ async def run_triage(input_data: object) -> dict[str, str]:
         request = TriageInput.model_validate(input_data)
     except ValidationError:
         raise RuntimeError("AI triage requires a trusted incident request.") from None
-    if not settings.triage_agent_dir:
-        raise RuntimeError("AI triage is not configured.")
-    try:
-        profile = load_profiles(Path(settings.triage_agent_dir))[request.agent_id]
-    except (OSError, ValueError, KeyError):
-        raise RuntimeError("The configured AI triage agent could not be loaded.") from None
-
     session = ctx.session
     run_id = uuid.UUID(str(ctx.run_id))
     comment_id = uuid.uuid5(run_id, "incident-triage-comment")
@@ -267,20 +292,37 @@ async def run_triage(input_data: object) -> dict[str, str]:
             incident = await _target(session, request)
             if await session.get(Activity, comment_id) is not None:
                 return {"outcome": "already_recorded"}
+            try:
+                catalog = await load_catalog(session)
+                profile = catalog.profiles[request.agent_id]
+            except (OSError, ValueError, KeyError):
+                raise RuntimeError("The configured AI triage agent could not be loaded.") from None
+            if not catalog.provider_source:
+                raise RuntimeError("AI triage is no longer configured.")
+            if request.model is not None and request.model not in catalog.models:
+                raise RuntimeError("The selected AI triage model is no longer configured.")
+            if catalog.models:
+                profile = replace(profile, model=f"openai:{request.model or catalog.models[0]}")
             snapshot = await _snapshot(session, incident)
         # The executor already created the run. Release the read transaction before network work.
         await session.commit()
     except SQLAlchemyError:
         raise RuntimeError("AI triage could not read incident evidence.") from None
+    trace = TriageTrace()
     try:
         report = await investigate(
-            profile, snapshot.evidence, indicators=snapshot.indicators, assets=snapshot.assets
+            profile, snapshot.evidence, indicators=snapshot.indicators, assets=snapshot.assets,
+            provider=catalog.provider, trace=trace,
         )
     except Exception:  # noqa: BLE001 - Do not persist provider payloads on failed runs.
         raise RuntimeError("AI triage could not complete its investigation.") from None
+    finally:
+        if ctx.record_action:
+            for step in trace.steps:
+                await ctx.record_action(**step)
     try:
         return await _write_outcome(
-            session, request, run_id, comment_id, profile.digest, snapshot, report
+            session, request, run_id, comment_id, profile, snapshot, report
         )
     except SQLAlchemyError:
         raise RuntimeError("AI triage could not record the incident outcome.") from None

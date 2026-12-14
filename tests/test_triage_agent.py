@@ -62,6 +62,29 @@ def test_profile_resolves_named_skills_and_operator_selected_tools(triage_root):
     assert load_profiles(triage_root)["soc"].digest != profile.digest
 
 
+def test_profile_supports_a_gateway_model_id(triage_root):
+    profile = triage_root / "agents" / "soc.md"
+    profile.write_text(profile.read_text().replace("gpt-4o-mini", "test-provider/model"))
+    assert load_profiles(triage_root)["soc"].model == "openai:test-provider/model"
+
+
+def test_agent_tool_list_defaults_to_all_and_can_deny_skill_tools(triage_root):
+    configure_mcp(triage_root)
+    agent = triage_root / "agents" / "soc.md"
+    agent.write_text(agent.read_text().replace("tools: [inventory.lookup_host]\n", ""))
+    skill = triage_root / "skills" / "phishing" / "SKILL.md"
+    skill.write_text(skill.read_text().replace(
+        "description: Check reported messages\n",
+        "description: Check reported messages\ntools: [inventory.lookup_host]\n",
+    ))
+    assert [tool.qualified_name for tool in load_profiles(triage_root)["soc"].tools] == ["inventory.lookup_host"]
+    agent.write_text(agent.read_text().replace("skills: [phishing]", "skills: [phishing]\ntools: []"))
+    assert not load_profiles(triage_root)["soc"].tools
+    agent.write_text(agent.read_text().replace("tools: []", "tools: [unknown.lookup]"))
+    with pytest.raises(TriageConfigError, match="tool selection"):
+        load_profiles(triage_root)
+
+
 @pytest.mark.parametrize("url", ["http://mcp.local", "file:///tmp/script.py"])
 def test_mcp_requires_credential_free_https(triage_root, url):
     configure_mcp(triage_root, url=url)
@@ -115,7 +138,7 @@ def _script_model(monkeypatch, *tool_calls):
             for index, (name, arguments) in enumerate(tool_calls)
         )
     )
-    monkeypatch.setattr(triage_agent, "_chat_model", lambda model_id: model)
+    monkeypatch.setattr(triage_agent, "_chat_model", lambda *args, **kwargs: model)
     return model
 
 
@@ -138,27 +161,65 @@ async def test_langchain_agent_reads_evidence_then_returns_structured_assessment
     _script_model(monkeypatch, ("read_evidence", {"ref": "A1"}), _assessment(["A1"]))
 
     profile = load_profiles(triage_root)["soc"]
+    trace = triage_agent.TriageTrace()
     report = await triage_agent.investigate(
         profile,
         {"incident": "Reported incident", "A1": "Observed correlated event"},
         indicators=frozenset(),
         assets=frozenset(),
+        trace=trace,
     )
     assert not report.incomplete
     assert report.assessment.severity == "high"
     assert report.sources["A1"] == "A1"
+    names = [step["action_name"] for step in trace.steps]
+    assert names.count("Model call: gpt-4o-mini") == 2
+    assert "Read incident evidence" in names
+    assert "Observed correlated event" not in repr(trace.steps)
 
 
 async def test_agent_rejects_unobserved_citations(triage_root, monkeypatch):
     _script_model(monkeypatch, _assessment(["A1"]))
 
+    trace = triage_agent.TriageTrace()
     with pytest.raises(triage_agent.TriageAgentError, match="unobserved evidence"):
         await triage_agent.investigate(
             load_profiles(triage_root)["soc"],
             {"incident": "The incident", "A1": "Did not read this evidence"},
             indicators=frozenset(),
             assets=frozenset(),
+            trace=trace,
         )
+    assert trace.steps[-1]["status"] == "failed"
+    assert "Did not read this evidence" not in repr(trace.steps)
+
+
+async def test_agent_can_page_evidence_and_keep_temporary_notes(triage_root, monkeypatch):
+    from langchain_core.messages import ToolMessage
+
+    model = _script_model(
+        monkeypatch,
+        ("list_evidence", {"kind": "alert", "offset": 40}),
+        ("read_evidence", {"ref": "alert-41"}),
+        ("read_evidence", {"ref": "alert-41", "offset": 2000}),
+        ("scratchpad", {"text": "Short analyst note"}),
+        ("scratchpad", {}),
+        _assessment(["alert-41"]),
+    )
+    trace = triage_agent.TriageTrace()
+    evidence = {f"alert-{n}": "Linked alert" for n in range(1, 42)}
+    evidence["alert-41"] = "x" * 2000 + "Evidence continuation"
+    report = await triage_agent.investigate(
+        load_profiles(triage_root)["soc"], evidence,
+        indicators=frozenset(), assets=frozenset(), trace=trace,
+    )
+    outputs = [message.content for message in model.received if isinstance(message, ToolMessage)]
+    assert any("alert-41" in output for output in outputs)
+    assert any("Evidence continuation" in output for output in outputs)
+    assert "Short analyst note" in outputs
+    assert "Short analyst note" not in repr(trace.steps)
+    assert report.sources["alert-41"] == "alert-41"
+    assert not report.incomplete
 
 
 async def test_mcp_sends_only_an_observed_value_and_attributes_tool_evidence(
@@ -191,7 +252,9 @@ async def test_mcp_sends_only_an_observed_value_and_attributes_tool_evidence(
         ),
     )
     model = _script_model(
-        monkeypatch, ("inventory__lookup_host", {"value": "host-a"}), _assessment(["mcp:1"])
+        monkeypatch,
+        ("inventory__lookup_host", {"value": "host-a"}),
+        _assessment(["mcp:1"]),
     )
 
     report = await triage_agent.investigate(
