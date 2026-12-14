@@ -39,6 +39,13 @@ profiles under `/app/examples/triage`, and the agent dependencies. Set
 `TRIAGE_AGENT_DIR` and mount the same path in both services when using custom
 profiles. Compose reads its project `.env` for interpolation.
 
+When building with rootless Podman, give the build access to the host network
+so the UI dependency install can resolve npm's registry:
+
+```bash
+podman build --network=host --target deploy -t opensoar .
+```
+
 ## Services
 
 The standard setup includes:

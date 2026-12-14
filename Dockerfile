@@ -41,7 +41,11 @@ CMD ["alembic", "upgrade", "head"]
 FROM node:20-alpine AS ui-build
 WORKDIR /app
 COPY ui/package*.json ./
-RUN npm ci --include=dev --legacy-peer-deps
+RUN npm ci --include=dev --legacy-peer-deps \
+    && test -x node_modules/.bin/tsc || { \
+        echo "UI dependencies are incomplete; check build network access to registry.npmjs.org." >&2; \
+        exit 1; \
+    }
 COPY ui/ .
 RUN npm run build
 
