@@ -8,6 +8,7 @@ from opensoar.config import settings
 from opensoar.integrations.base import HealthCheckResult
 from opensoar.models.integration import IntegrationInstance
 from opensoar.triage.config import MAX_AGENT_TOOLS, McpServerConfig, McpTool, server_tools
+from opensoar.triage.tools.mcp import TOOL_TIMEOUT, mcp_adapter
 
 
 class McpIntegrationConfig(McpServerConfig):
@@ -31,11 +32,9 @@ class TriageMcp:
         self.tools = server_tools(data.server, data, settings.triage_mcp_endpoints[data.url])
 
     async def health_check(self) -> HealthCheckResult:
-        from opensoar.triage.agent import TOOL_TIMEOUT, _mcp_adapter
-
         try:
             async with asyncio.timeout(TOOL_TIMEOUT):
-                remote = await _mcp_adapter(self.tools[0]).list_tools()
+                remote = await mcp_adapter(self.tools[0]).list_tools()
             if {tool.name for tool in remote}.issuperset(tool.name for tool in self.tools):
                 return HealthCheckResult(True, "All configured MCP tools are available")
             return HealthCheckResult(False, "MCP server did not list all configured tools")

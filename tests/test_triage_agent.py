@@ -7,6 +7,7 @@ from pydantic import Field
 
 from opensoar.triage import agent as triage_agent
 from opensoar.triage.config import TriageConfigError, load_profiles
+from opensoar.triage.tools import MAX_TOOL_TEXT, mcp
 
 
 @pytest.fixture
@@ -245,11 +246,9 @@ async def test_mcp_sends_only_an_observed_value_and_attributes_tool_evidence(
         raise AssertionError("an unconfigured tool must never run")
 
     monkeypatch.setattr(
-        triage_agent,
-        "_mcp_adapter",
-        lambda spec: MCPAdapter(
-            Client(server, elicitation_handler=triage_agent._cancel_elicitation)
-        ),
+        mcp,
+        "mcp_adapter",
+        lambda spec: MCPAdapter(Client(server, elicitation_handler=mcp._cancel_elicitation)),
     )
     model = _script_model(
         monkeypatch,
@@ -287,7 +286,7 @@ async def test_mcp_sends_only_an_observed_value_and_attributes_tool_evidence(
     assert report.incomplete
     assert any("outside the incident scope" in gap for gap in report.assessment.gaps)
 
-    role = "X" * triage_agent.MAX_TOOL_TEXT
+    role = "X" * MAX_TOOL_TEXT
     _script_model(
         monkeypatch, ("inventory__lookup_host", {"value": "host-a"}), _assessment(["incident"])
     )
@@ -305,7 +304,7 @@ async def test_clipped_evidence_makes_assessment_incomplete(triage_root, monkeyp
     _script_model(monkeypatch, ("read_evidence", {"ref": "A1"}), _assessment(["A1"]))
     report = await triage_agent.investigate(
         load_profiles(triage_root)["soc"],
-        {"incident": "Reported incident", "A1": "X" * (triage_agent.MAX_TOOL_TEXT + 1)},
+        {"incident": "Reported incident", "A1": "X" * (MAX_TOOL_TEXT + 1)},
         indicators=frozenset(),
         assets=frozenset(),
     )

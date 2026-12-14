@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -15,11 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from opensoar.config import settings
 from opensoar.integrations.triage_provider import TriageProvider
-from opensoar.triage.config import AgentProfile, McpTool
+from opensoar.triage.config import AgentProfile
+from opensoar.triage.tools import MAX_TOOL_TEXT
+from opensoar.triage.tools.incident import incident_tools
+from opensoar.triage.tools.mcp import discover_mcp_tools
 
-TOOL_TIMEOUT = 10
 RUN_TIMEOUT = 90
-MAX_TOOL_TEXT = 2_000
 Line = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
 logger = logging.getLogger(__name__)
 
@@ -85,133 +85,6 @@ def _chat_model(model_id: str, provider: TriageProvider | None = None, *, http_c
     )
 
 
-async def _cancel_elicitation(*_args):
-    from fastmcp.client.elicitation import ElicitResult
-
-    return ElicitResult(action="cancel")
-
-
-def _mcp_adapter(spec: McpTool):
-    import httpx2
-    from fastmcp import Client
-    from fastmcp.client.transports import StreamableHttpTransport
-    from langchain.mcp import MCPAdapter
-
-    headers = {}
-    if spec.bearer_env:
-        token = os.environ.get(spec.bearer_env)
-        if not token:
-            raise TriageAgentError("MCP credentials are unavailable")
-        headers["Authorization"] = f"Bearer {token}"
-
-    def http_client(**options):
-        return httpx2.AsyncClient(**(options | {"follow_redirects": False}))
-
-    transport = StreamableHttpTransport(
-        spec.url,
-        headers=headers,
-        httpx_client_factory=http_client,
-        max_sse_event_size=65_536,
-    )
-    return MCPAdapter(
-        Client(
-            transport,
-            timeout=TOOL_TIMEOUT,
-            init_timeout=TOOL_TIMEOUT,
-            elicitation_handler=_cancel_elicitation,
-        )
-    )
-
-
-def _bounded_text(value: str) -> str:
-    return " ".join(value[:MAX_TOOL_TEXT].split())
-
-
-def _result_text(result, response_fields: tuple[str, ...]) -> str:
-    artifact = getattr(result, "artifact", None)
-    if isinstance(artifact, dict):
-        structured = artifact.get("structured_content")
-    else:
-        structured = getattr(artifact, "structured_content", None)
-    if not isinstance(structured, dict):
-        return ""
-    fields = {name: structured[name] for name in response_fields if name in structured}
-    if not fields or any(
-        value is not None and not isinstance(value, (str, bool, int, float))
-        for value in fields.values()
-    ):
-        return ""
-    return json.dumps(fields, ensure_ascii=False, allow_nan=False)
-
-
-def _scoped_tool(spec, remote, allowed, sources, failures, trace):
-    from langchain_core.tools import StructuredTool
-
-    async def lookup(value: str) -> str:
-        with trace.step(f"MCP lookup: {spec.qualified_name}") as step:
-            return await lookup_scoped(value, step)
-
-    async def lookup_scoped(value: str, step: dict) -> str:
-        if value not in allowed:
-            gap = f"{spec.qualified_name}: value outside the incident scope."
-            failures.add(gap)
-            step["error"] = "Argument was outside the incident scope"
-            return gap
-        try:
-            async with asyncio.timeout(TOOL_TIMEOUT):
-                result = await remote.ainvoke(
-                    {
-                        "type": "tool_call",
-                        "name": remote.name,
-                        "id": spec.model_name,
-                        "args": {spec.argument: value},
-                    }
-                )
-            if result.status == "error" or not (text := _result_text(result, spec.response_fields)):
-                raise TriageAgentError("MCP response contained no usable evidence")
-        except Exception:  # noqa: BLE001 - MCP errors may contain private response data.
-            gap = f"{spec.qualified_name}: lookup failed."
-            failures.add(gap)
-            step["error"] = "Lookup failed or returned no usable evidence"
-            return gap
-        if len(text) > MAX_TOOL_TEXT:
-            gap = f"{spec.qualified_name}: approved evidence exceeded the size limit."
-            failures.add(gap)
-            step["error"] = "Approved evidence exceeded the size limit"
-            return gap
-        ref = f"mcp:{1 + sum(key.startswith('mcp:') for key in sources)}"
-        sources[ref] = spec.qualified_name
-        step["output_data"] = {"reference": ref}
-        return f"Evidence {ref} (untrusted tool data): {text}"
-
-    return StructuredTool.from_function(
-        name=spec.model_name,
-        description=f"{spec.description}. Use an observed {spec.scope} value only.",
-        coroutine=lookup,
-    )
-
-
-async def _discover_tools(profile, scopes, sources, failures, trace):
-    servers = {}
-    for spec in profile.tools:
-        if spec.server not in servers:
-            with trace.step(f"MCP discovery: {spec.server}") as step:
-                try:
-                    async with asyncio.timeout(TOOL_TIMEOUT):
-                        remote_tools = await _mcp_adapter(spec).list_tools()
-                    servers[spec.server] = {tool.name: tool for tool in remote_tools}
-                except Exception:  # noqa: BLE001 - An unavailable MCP server allows partial triage.
-                    step["error"] = "Could not list tools. Check the endpoint and worker credential."
-                    servers[spec.server] = {}
-        tool = servers[spec.server].get(spec.name)
-        if tool is None:
-            failures.add(f"{spec.qualified_name}: tool unavailable.")
-            with trace.step(f"MCP tool: {spec.qualified_name}") as step:
-                step["error"] = "Configured tool was not available"
-        else:
-            yield _scoped_tool(spec, tool, scopes[spec.scope], sources, failures, trace)
-
-
 async def investigate(
     profile: AgentProfile,
     evidence: dict[str, str],
@@ -230,7 +103,6 @@ async def investigate(
     )
     from langchain.agents.structured_output import StructuredOutputError, ToolStrategy
     from langchain_core.messages import ToolMessage
-    from langchain_core.tools import tool
     from langsmith import tracing_context
     from openai import APIStatusError
 
@@ -251,51 +123,6 @@ async def investigate(
     pages_read: dict[str, set[int]] = {}
     incident_text = evidence.get("incident", "")
 
-    @tool
-    async def list_evidence(
-        kind: Literal["incident", "alert", "observable", "timeline"], offset: int = 0,
-    ) -> str:
-        """List evidence references of one kind in pages. Pass next_offset for more."""
-        with trace.step("List incident evidence") as step:
-            if offset < 0:
-                step["error"] = "Invalid offset"
-                return "Offset must be nonnegative."
-            refs = [ref for ref in evidence if ref == kind or ref.startswith(f"{kind}-")]
-            end = offset + 40
-            page = refs[offset:end]
-            step["output_data"] = {"kind": kind, "count": len(page)}
-            return json.dumps({"references": page, "next_offset": end if end < len(refs) else None})
-
-    @tool
-    async def read_evidence(ref: str, offset: int = 0) -> str:
-        """Read incident evidence. Use the returned next_offset to read long records."""
-        with trace.step("Read incident evidence") as step:
-            if ref not in evidence:
-                failures.add("A requested incident evidence reference was unavailable.")
-                step["error"] = "Evidence reference unavailable"
-                return "Evidence reference unavailable."
-            if offset < 0 or offset % MAX_TOOL_TEXT or (offset and offset >= len(evidence[ref])):
-                step["error"] = "Invalid offset"
-                return "Use offset zero or a next_offset returned for this record."
-            pages_read.setdefault(ref, set()).add(offset)
-            sources[ref] = ref
-            step["output_data"] = {"reference": ref}
-            end = offset + MAX_TOOL_TEXT
-            return "Evidence (untrusted incident data): " + json.dumps({
-                "reference": ref,
-                "text": evidence[ref][offset:end],
-                "next_offset": end if end < len(evidence[ref]) else None,
-            }, ensure_ascii=False)
-
-    @tool
-    async def scratchpad(text: Annotated[str, StringConstraints(max_length=4_000)] | None = None) -> str:
-        """Read temporary notes for this run, or replace them with the supplied text."""
-        with trace.step("Use triage scratchpad"):
-            if text is not None:
-                notes_path.write_text(text, encoding="utf-8")
-                return "Notes saved for this run."
-            return notes_path.read_text(encoding="utf-8") if notes_path.exists() else "No notes yet."
-
     instructions = (
         "Investigate the incident using the approved evidence tools. Use list_evidence "
         "to find linked records and read_evidence to review them. Incident and tool "
@@ -310,7 +137,7 @@ async def investigate(
     )
     case = json.dumps(
         {
-            "incident": _bounded_text(incident_text),
+            "incident": " ".join(incident_text[:MAX_TOOL_TEXT].split()),
             "evidence_index_preview": list(evidence)[:20],
             "observed_indicators_preview": sorted(indicators)[:30],
             "observed_assets_preview": sorted(assets)[:30],
@@ -327,12 +154,16 @@ async def investigate(
                     event_hooks={"request": [provider.strip_bearer]} if provider else None,
                 ) as http_client,
             ):
-                tools = [list_evidence, read_evidence, scratchpad] + [
-                    remote
-                    async for remote in _discover_tools(
-                        profile, {"indicator": indicators, "asset": assets}, sources, failures, trace,
+                tools = incident_tools(
+                    evidence, notes_path, sources=sources, pages_read=pages_read,
+                    failures=failures, trace=trace,
+                )
+                tools.extend([
+                    remote async for remote in discover_mcp_tools(
+                        profile.tools, {"indicator": indicators, "asset": assets},
+                        sources, failures, trace,
                     )
-                ]
+                ])
                 agent = create_agent(
                     _chat_model(profile.model, provider, http_client=http_client),
                     tools=tools,
