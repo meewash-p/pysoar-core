@@ -1,0 +1,40 @@
+# Example for a cluster using Cilium and Gemini via AI Studio. Set the namespace,
+# labels, and destinations before applying. Existing egress policies can add allowances.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: opensoar-ai-egress
+  namespace: opensoar
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: opensoar
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchName: postgres.database.svc.cluster.local
+              - matchName: generativelanguage.googleapis.com
+              - matchName: inventory.example.net
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": database
+            app.kubernetes.io/name: postgresql
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    - toFQDNs:
+        - matchName: generativelanguage.googleapis.com
+        - matchName: inventory.example.net
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP

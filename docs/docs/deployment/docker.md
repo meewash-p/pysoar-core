@@ -35,6 +35,10 @@ want the PostgreSQL worker to run the daily retention purge.
 
 The image includes [optional AI incident triage](incident-triage.md). Set
 `--build-arg INSTALL_TRIAGE=0` to build without the agent dependencies.
+Use a Compose override to mount custom profiles and pass optional AI
+environment variables to both services. Compose reads its project `.env`
+for interpolation. Use the override's `environment` or `env_file` to pass
+those optional values to the containers.
 
 ## Services
 
