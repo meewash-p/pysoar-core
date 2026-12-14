@@ -72,7 +72,7 @@ async def test_ui_provider_enables_builtin_triage(
     monkeypatch.setattr(settings, "openai_api_key", None)
     headers = registered_admin["headers"]
     response = await client.post("/api/v1/ai/settings/connections", headers=headers, json={
-        "name": "Gemini", "integration_type": "ai_triage",
+        "name": "Gemini", "integration_type": "ai_triage_provider",
         "config": {
             "api_key": "test-provider-token",
             "models": ["google-ai-studio/gemini-2.5-flash", "google-ai-studio/gemini-2.5-pro"],

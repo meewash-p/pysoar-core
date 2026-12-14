@@ -23,14 +23,14 @@ it('discovers and saves a model using the custom provider form', async () => {
     models: ['proxy-model'], source: 'endpoint',
   })
   const save = vi.spyOn(api.aiConnections, 'create').mockResolvedValue({
-    id: 'ai-1', integration_type: 'ai_triage', name: 'AI Provider', enabled: true,
+    id: 'ai-1', integration_type: 'ai_triage_provider', name: 'AI Triage Provider', enabled: true,
     partner: null, health_status: null, last_health_check: null, created_at: '',
   })
   const user = userEvent.setup()
   renderWithProviders(<SettingsPage />)
   await user.click(screen.getByRole('button', { name: 'AI', exact: true }))
   await user.click(await screen.findByRole('button', { name: 'Add connection' }))
-  await user.selectOptions(screen.getByRole('combobox'), 'ai_triage')
+  await user.selectOptions(screen.getByRole('combobox'), 'ai_triage_provider')
   expect(screen.queryByText('Sample config')).not.toBeInTheDocument()
   await user.selectOptions(screen.getByLabelText('Provider'), 'custom')
   await user.type(screen.getByLabelText('Base URL'), 'https://gateway.example.test/v1')

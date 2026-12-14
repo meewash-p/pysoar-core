@@ -4,7 +4,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from opensoar.config import Settings, settings
-from opensoar.integrations.triage_provider import TriageProvider, with_saved_provider_key
+from opensoar.integrations.ai_triage_provider import AiTriageProvider, with_saved_provider_key
 
 
 def test_legacy_triage_base_url_can_come_from_dotenv(tmp_path, monkeypatch):
@@ -21,7 +21,7 @@ def test_legacy_triage_base_url_can_come_from_dotenv(tmp_path, monkeypatch):
 
 
 def test_cloudflare_provider_preserves_model_and_selects_gateway():
-    provider = TriageProvider({
+    provider = AiTriageProvider({
         "api_key": "test-token",
         "model": "google-ai-studio/gemini-2.5-flash",
         "account_id": "a" * 32,
@@ -34,12 +34,12 @@ def test_cloudflare_provider_preserves_model_and_selects_gateway():
 
 
 def test_provider_does_not_accept_custom_endpoints():
-    with pytest.raises(ValueError, match="TRIAGE_PROVIDER_ENDPOINTS"):
-        TriageProvider({"api_key": "test-token", "model": "gpt-4o", "base_url": "https://example.com"})
+    with pytest.raises(ValueError, match="AI_TRIAGE_PROVIDER_ENDPOINTS"):
+        AiTriageProvider({"api_key": "test-token", "model": "gpt-4o", "base_url": "https://example.com"})
 
 
 async def test_azure_v1_sends_api_key_header_without_bearer():
-    azure = TriageProvider({
+    azure = AiTriageProvider({
         "provider": "azure", "base_url": "https://example.openai.azure.com",
         "api_key": "azure-test-key", "models": ["example-deployment"],
     })
@@ -53,7 +53,7 @@ async def test_azure_v1_sends_api_key_header_without_bearer():
 def test_stored_key_is_bound_to_base_url_and_authentication(monkeypatch):
     endpoint = "https://gateway.example.test/v1"
     other = "https://second.example.test/v1"
-    monkeypatch.setattr(settings, "triage_provider_endpoints", [endpoint, other])
+    monkeypatch.setattr(settings, "ai_triage_provider_endpoints", [endpoint, other])
     form = {"provider": "custom", "base_url": endpoint}
     saved = {**form, "models": ["old-model"], "api_key": "existing-secret"}
     assert with_saved_provider_key(form, saved)["api_key"] == "existing-secret"
@@ -80,14 +80,14 @@ async def test_discovery_reads_models_from_configured_endpoint_without_following
     async with TestServer(app) as server:
         base_url = str(server.make_url("/v1"))
         redirect_url = str(server.make_url("/redirect"))
-        monkeypatch.setattr(settings, "triage_provider_endpoints", [base_url, redirect_url])
+        monkeypatch.setattr(settings, "ai_triage_provider_endpoints", [base_url, redirect_url])
         config = {
             "provider": "custom", "base_url": base_url, "api_key": "test-key",
             "auth_mode": "header", "auth_header": "X-API-Key",
         }
-        assert await TriageProvider(config, discovery=True).list_models() == (["proxy/chat"], "endpoint")
+        assert await AiTriageProvider(config, discovery=True).list_models() == (["proxy/chat"], "endpoint")
         with pytest.raises(ValueError, match="HTTP 302"):
-            await TriageProvider(
+            await AiTriageProvider(
                 {**config, "base_url": redirect_url}, discovery=True,
             ).list_models()
 
@@ -109,19 +109,19 @@ async def test_cloudflare_catalog_suggestions_do_not_receive_the_token(monkeypat
     app.router.add_get("/models", unavailable)
     app.router.add_get("/catalog", public_catalog)
     async with TestServer(app) as server:
-        provider = TriageProvider({
+        provider = AiTriageProvider({
             "provider": "cloudflare", "account_id": "a" * 32, "gateway_id": "test-gateway",
             "api_key": "cf-test-key",
         }, discovery=True)
         provider.base_url = str(server.make_url("/")).rstrip("/")
         monkeypatch.setattr(
-            "opensoar.integrations.triage_provider._CATALOG_URL", str(server.make_url("/catalog")),
+            "opensoar.integrations.ai_triage_provider._CATALOG_URL", str(server.make_url("/catalog")),
         )
         assert await provider.list_models() == (["google/gemini"], "catalog")
 
 
 def test_direct_gemini_routes_to_google():
-    provider = TriageProvider({
+    provider = AiTriageProvider({
         "provider": "gemini", "api_key": "test-token", "model": "gemini-4-hydrogen",
     })
     assert provider.base_url == "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -133,16 +133,16 @@ def test_litellm_uses_deployment_url(monkeypatch):
     config = {"provider": "litellm", "api_key": "test-token", "model": "soc-model"}
     monkeypatch.setattr(settings, "triage_litellm_url", None)
     with pytest.raises(ValueError, match="TRIAGE_LITELLM_URL"):
-        TriageProvider(config)
+        AiTriageProvider(config)
 
     monkeypatch.setattr(settings, "triage_litellm_url", "http://litellm:4000/v1/")
-    provider = TriageProvider(config)
+    provider = AiTriageProvider(config)
     assert provider.base_url == "http://litellm:4000/v1"
     assert provider.model == "soc-model"
 
 
 def test_provider_preserves_model_order():
-    provider = TriageProvider({
+    provider = AiTriageProvider({
         "provider": "gemini", "api_key": "test-token", "models": ["fast-model", "deep-model"],
     })
     assert provider.models == ("fast-model", "deep-model")
@@ -152,4 +152,4 @@ def test_provider_preserves_model_order():
 @pytest.mark.parametrize("models", [[], ["same", "same"], ["untrusted model"]])
 def test_provider_rejects_invalid_model_lists(models):
     with pytest.raises(ValueError):
-        TriageProvider({"api_key": "test-token", "models": models})
+        AiTriageProvider({"api_key": "test-token", "models": models})

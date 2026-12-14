@@ -19,7 +19,7 @@ from pydantic import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from opensoar.config import settings
-from opensoar.integrations.triage_provider import TriageProvider, load_triage_provider
+from opensoar.integrations.ai_triage_provider import AiTriageProvider, load_ai_triage_provider
 from opensoar.triage.contracts import MODEL_ID_PATTERN, AgentId
 
 MAX_FILE_BYTES = 16_384
@@ -61,7 +61,7 @@ class _ToolMetadata(_Metadata):
 
 class McpServerConfig(_Metadata):
     url: str
-    bearer_env: Annotated[str, StringConstraints(pattern=r"^TRIAGE_[A-Z0-9_]{1,56}$")] | None = None
+    bearer_env: Annotated[str, StringConstraints(pattern=r"^(?:AI_TRIAGE|TRIAGE)_[A-Z0-9_]{1,56}$")] | None = None
     tools: dict[str, _ToolMetadata]
 
     @field_validator("url")
@@ -132,7 +132,7 @@ class AgentProfile:
 class TriageCatalog:
     profiles: dict[str, AgentProfile]
     default_agent: str | None
-    provider: TriageProvider | None
+    provider: AiTriageProvider | None
 
     @property
     def models(self) -> tuple[str, ...]:
@@ -145,7 +145,7 @@ class TriageCatalog:
         return "environment" if settings.openai_api_key and self.profiles else None
 
 
-def _builtin_profile(provider: TriageProvider, tools: tuple[McpTool, ...]) -> AgentProfile:
+def _builtin_profile(provider: AiTriageProvider, tools: tuple[McpTool, ...]) -> AgentProfile:
     instructions = (
         "Review the linked evidence before proposing a severity. Separate observed facts "
         "from inferences and identify affected assets, evidence gaps, and defensive next steps."
@@ -157,12 +157,12 @@ def _builtin_profile(provider: TriageProvider, tools: tuple[McpTool, ...]) -> Ag
 
 
 async def load_catalog(session: AsyncSession) -> TriageCatalog:
-    from opensoar.integrations.triage_mcp import load_mcp_tools
+    from opensoar.integrations.ai_triage_mcp import load_ai_triage_mcp_tools
 
-    provider = await load_triage_provider(session)
+    provider = await load_ai_triage_provider(session)
     if provider is not None and not provider.models:
         raise TriageConfigError("Enable a model on the AI provider")
-    tools = await load_mcp_tools(session)
+    tools = await load_ai_triage_mcp_tools(session)
     profiles = {}
     if settings.triage_agent_dir:
         profiles = load_profiles(Path(settings.triage_agent_dir), tools)

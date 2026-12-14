@@ -1,6 +1,6 @@
 [servers.inventory]
 url = "https://inventory.example.net/mcp"
-bearer_env = "TRIAGE_INVENTORY_TOKEN"
+bearer_env = "AI_TRIAGE_INVENTORY_TOKEN"
 
 [servers.inventory.tools.lookup_host]
 argument = "hostname"

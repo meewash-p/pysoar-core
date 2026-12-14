@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from opensoar.config import settings
-from opensoar.integrations.triage_provider import TriageProvider
+from opensoar.integrations.ai_triage_provider import AiTriageProvider
 from opensoar.models.incident import Incident
 from opensoar.models.integration import IntegrationInstance
 
@@ -11,9 +11,9 @@ async def test_model_discovery_checks_destination_and_admin_access(
     client, registered_admin, registered_analyst, monkeypatch,
 ):
     endpoint = "https://gateway.example.test/v1"
-    monkeypatch.setattr(settings, "triage_provider_endpoints", [endpoint])
+    monkeypatch.setattr(settings, "ai_triage_provider_endpoints", [endpoint])
     discovery = AsyncMock(return_value=(["soc-model"], "endpoint"))
-    monkeypatch.setattr(TriageProvider, "list_models", discovery)
+    monkeypatch.setattr(AiTriageProvider, "list_models", discovery)
     path = "/api/v1/ai/settings/connections/models"
     config = {"provider": "custom", "base_url": endpoint, "api_key": "test-key"}
     response = await client.post(path, headers=registered_analyst["headers"], json={"config": config})

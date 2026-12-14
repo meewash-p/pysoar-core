@@ -11,25 +11,27 @@ from opensoar.triage.config import MAX_AGENT_TOOLS, McpServerConfig, McpTool, se
 from opensoar.triage.tools.mcp import TOOL_TIMEOUT, mcp_adapter
 
 
-class McpIntegrationConfig(McpServerConfig):
+class AiTriageMcpConfig(McpServerConfig):
     server: str = Field(min_length=1, max_length=30)
     bearer_env: None = None
 
 
-class TriageMcp:
-    integration_type = "triage_mcp"
+class AiTriageMcp:
+    integration_type = "ai_triage_mcp"
+    legacy_integration_type = "triage_mcp"
+    integration_types = (integration_type, legacy_integration_type)
 
     def __init__(self, config: dict) -> None:
         try:
-            data = McpIntegrationConfig.model_validate(config)
+            data = AiTriageMcpConfig.model_validate(config)
         except ValidationError:
             raise ValueError("Invalid MCP configuration. Check the sample config.") from None
         if not 1 <= len(data.tools) <= MAX_AGENT_TOOLS:
             raise ValueError("Configure between one and eight MCP tools per server")
-        if data.url not in settings.triage_mcp_endpoints:
-            raise ValueError("Approve this exact HTTPS URL in TRIAGE_MCP_ENDPOINTS")
+        if data.url not in settings.ai_triage_mcp_endpoints:
+            raise ValueError("Approve this exact HTTPS URL in AI_TRIAGE_MCP_ENDPOINTS")
         # Bind credentials to the approved URL so the UI cannot redirect a worker secret.
-        self.tools = server_tools(data.server, data, settings.triage_mcp_endpoints[data.url])
+        self.tools = server_tools(data.server, data, settings.ai_triage_mcp_endpoints[data.url])
 
     async def health_check(self) -> HealthCheckResult:
         try:
@@ -42,16 +44,16 @@ class TriageMcp:
             return HealthCheckResult(False, "MCP connection failed. Check the endpoint and worker credential.")
 
 
-async def load_mcp_tools(session: AsyncSession) -> tuple[McpTool, ...]:
+async def load_ai_triage_mcp_tools(session: AsyncSession) -> tuple[McpTool, ...]:
     configs = (await session.scalars(
         select(IntegrationInstance.config).where(
-            IntegrationInstance.integration_type == TriageMcp.integration_type,
+            IntegrationInstance.integration_type.in_(AiTriageMcp.integration_types),
             IntegrationInstance.enabled.is_(True),
             IntegrationInstance.tenant_id.is_(None),
             IntegrationInstance.partner.is_(None),
         ).limit(MAX_AGENT_TOOLS + 1)
     )).all()
-    servers = [TriageMcp(config).tools for config in configs]
+    servers = [AiTriageMcp(config).tools for config in configs]
     if len({tools[0].server for tools in servers}) != len(servers):
         raise ValueError("Enabled MCP integrations must have distinct server names")
     tools = tuple(tool for server in servers for tool in server)

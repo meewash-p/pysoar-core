@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from opensoar.config import settings
-from opensoar.integrations.triage_provider import TriageProvider
+from opensoar.integrations.ai_triage_provider import AiTriageProvider
 from opensoar.triage.config import AgentProfile
 from opensoar.triage.tools import MAX_TOOL_TEXT
 from opensoar.triage.tools.incident import incident_tools
@@ -69,7 +69,7 @@ class TriageTrace:
             logger.info("AI triage step %s [%s] %s", name, entry["status"], entry["error"] or "")
 
 
-def _chat_model(model_id: str, provider: TriageProvider | None = None, *, http_client):
+def _chat_model(model_id: str, provider: AiTriageProvider | None = None, *, http_client):
     from langchain_openai import ChatOpenAI
 
     return ChatOpenAI(
@@ -91,7 +91,7 @@ async def investigate(
     *,
     indicators: frozenset[str],
     assets: frozenset[str],
-    provider: TriageProvider | None = None,
+    provider: AiTriageProvider | None = None,
     trace: TriageTrace | None = None,
 ) -> AgentReport:
     import httpx

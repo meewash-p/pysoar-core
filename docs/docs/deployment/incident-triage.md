@@ -20,9 +20,9 @@ models, MCP connections, and triage permissions in PostgreSQL.
 | `OPENAI_BASE_URL` (or `OPENAI_API_BASE`) | Optional OpenAI-compatible base URL for that triage fallback. |
 | `ANTHROPIC_API_KEY`, `OLLAMA_URL`, `LLM_MODEL` | Upstream AI features such as alert summarization. |
 | `TRIAGE_AGENT_DIR`, `TRIAGE_DEFAULT_AGENT` | Optional mounted Markdown profiles and the default profile ID. |
-| `TRIAGE_LITELLM_URL` | The trusted LiteLLM endpoint used by an AI Provider saved in Settings. |
-| `TRIAGE_PROVIDER_ENDPOINTS` | JSON array of approved custom provider base URLs. Apply to API and worker. |
-| `TRIAGE_MCP_ENDPOINTS`, MCP bearer token variables | Approved MCP URLs and their credentials. |
+| `TRIAGE_LITELLM_URL` | The trusted LiteLLM endpoint used by an AI Triage Provider saved in Settings. |
+| `AI_TRIAGE_PROVIDER_ENDPOINTS` | JSON array of approved custom provider base URLs. Apply to API and worker. The former `TRIAGE_PROVIDER_ENDPOINTS` name remains accepted. |
+| `AI_TRIAGE_MCP_ENDPOINTS`, MCP bearer token variables | Approved MCP URLs and their credentials. The former `TRIAGE_MCP_ENDPOINTS` name remains accepted. |
 
 A source run reads known settings from `.env`. For containers, pass the
 values as container environment variables, for example with
@@ -31,7 +31,7 @@ MCP bearer tokens must be in the actual process environment because the
 operator chooses their variable names. Recreate containers after changing
 their environment. The AI tab shows which provider configuration is active.
 
-In **Settings → AI**, add an **AI Provider** with a token and one
+In **Settings → AI**, add an **AI Triage Provider** with a token and one
 or more model IDs that support tool calling. Keep one provider enabled. Enter
 the connection details and click **Load models**, then select the models to
 add. You can also enter model IDs or aliases manually. The first enabled model
@@ -67,7 +67,7 @@ in the UI, including OpenAI and Gemini overrides and nonstandard Azure
 endpoints:
 
 ```dotenv
-TRIAGE_PROVIDER_ENDPOINTS=["https://gateway.example.net/v1","http://litellm:4000"]
+AI_TRIAGE_PROVIDER_ENDPOINTS=["https://gateway.example.net/v1","http://litellm:4000"]
 ```
 
 Default OpenAI, Gemini, and account-derived Cloudflare URLs and standard Azure
@@ -140,16 +140,16 @@ trusted code.
 ### MCP servers
 
 To configure an MCP server in the UI, approve its exact HTTPS URL in the
-deployment variable `TRIAGE_MCP_ENDPOINTS`. The value is a JSON object mapping
+deployment variable `AI_TRIAGE_MCP_ENDPOINTS`. The value is a JSON object mapping
 each URL to its bearer token environment variable name, or `null` for an
 endpoint without authentication. For example:
 
 ```dotenv
-TRIAGE_MCP_ENDPOINTS={"https://inventory.example.net/mcp":"TRIAGE_INVENTORY_TOKEN"}
+AI_TRIAGE_MCP_ENDPOINTS={"https://inventory.example.net/mcp":"AI_TRIAGE_INVENTORY_TOKEN"}
 ```
 
 Set this mapping and the token on the API and worker. Use a read-only token.
-In **Settings → AI → Add connection**, select **MCP Server** and use
+In **Settings → AI → Add connection**, select **AI Triage MCP Server** and use
 the sample config. Enter the endpoint and register its approved read-only
 lookups. Use **Run health check** to check that the server lists those tools.
 Each agent's Markdown controls which registered tools it receives. Use
@@ -164,7 +164,7 @@ directory. Add a `[servers.<name>]` block for each HTTPS MCP server. Set its
 endpoint and, if required, its bearer token environment variable name. Then
 add tools such as `inventory.lookup_host` to a profile's `tools` list.
 Supply the token to the worker through an environment variable that starts
-with `TRIAGE_`.
+with `AI_TRIAGE_`. Existing `TRIAGE_` token names remain supported.
 
 Each approved MCP tool accepts one string argument configured by `argument`.
 Use `scope = "asset"` for observed hostnames or IPs and `scope = "indicator"`

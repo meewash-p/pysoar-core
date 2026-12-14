@@ -49,8 +49,14 @@ class Settings(BaseSettings):
     triage_agent_dir: str | None = None
     triage_default_agent: str | None = None
     triage_litellm_url: str | None = None
-    triage_provider_endpoints: list[str] = Field(default_factory=list)
-    triage_mcp_endpoints: dict[str, str | None] = Field(default_factory=dict)
+    ai_triage_provider_endpoints: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("AI_TRIAGE_PROVIDER_ENDPOINTS", "TRIAGE_PROVIDER_ENDPOINTS"),
+    )
+    ai_triage_mcp_endpoints: dict[str, str | None] = Field(
+        default_factory=dict,
+        validation_alias=AliasChoices("AI_TRIAGE_MCP_ENDPOINTS", "TRIAGE_MCP_ENDPOINTS"),
+    )
     # Semantic alert deduplication (issue #81).
     ai_embedding_provider: str | None = None
     ai_embedding_model: str | None = None

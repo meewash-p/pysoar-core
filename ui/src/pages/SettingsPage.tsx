@@ -20,17 +20,25 @@ import { useToast } from '@/components/ui/Toast'
 import { useAuth } from '@/contexts/AuthContext'
 
 const ease = [0.25, 0.1, 0.25, 1] as [number, number, number, number]
-const triageProviderType = 'ai_triage'
-const triageMcpType = 'triage_mcp'
+const aiTriageProviderType = 'ai_triage_provider'
+const aiTriageMcpType = 'ai_triage_mcp'
+const legacyTriageProviderType = 'ai_triage'
+const legacyTriageMcpType = 'triage_mcp'
 const emptyIntegration = { integration_type: '', name: '', config: '{}' }
 const emptyProvider = {
   provider: 'openai', api_key: '', models: '', account_id: '', gateway_id: '',
   base_url: '', auth_mode: 'bearer', auth_header: '', disabledModels: [] as string[],
 }
 const aiConnectionTypes = [
-  { type: triageProviderType, display_name: 'AI Provider' },
-  { type: triageMcpType, display_name: 'MCP Server' },
+  { type: aiTriageProviderType, display_name: 'AI Triage Provider' },
+  { type: aiTriageMcpType, display_name: 'AI Triage MCP Server' },
 ]
+const aiConnectionLabels: Record<string, string> = {
+  [aiTriageProviderType]: 'AI Triage Provider',
+  [legacyTriageProviderType]: 'AI Triage Provider',
+  [aiTriageMcpType]: 'AI Triage MCP Server',
+  [legacyTriageMcpType]: 'AI Triage MCP Server',
+}
 const providerUrls: Record<string, string> = {
   openai: 'https://api.openai.com/v1',
   gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
@@ -48,7 +56,7 @@ const integrationExamples: Record<string, Record<string, unknown>> = {
   email: { smtp_host: 'smtp.example.com', smtp_port: 587, use_tls: true, username: 'alerts@example.com', password: 'YOUR_SMTP_PASSWORD', from_address: 'alerts@example.com' },
   splunk: { url: 'https://splunk.example.com:8089', token: 'YOUR_SPLUNK_TOKEN' },
   msdefender: { tenant_id: 'YOUR_TENANT_ID', client_id: 'YOUR_CLIENT_ID', client_secret: 'YOUR_CLIENT_SECRET' },
-  [triageMcpType]: {
+  [aiTriageMcpType]: {
     server: 'inventory',
     url: 'https://inventory.example.net/mcp',
     tools: {
@@ -75,8 +83,8 @@ function Connections({ ai = false }: { ai?: boolean }) {
   const client = ai ? api.aiConnections : api.integrations
   const queryKey = [ai ? 'ai-connections' : 'integrations']
   const modelIds = [...new Set(provider.models.split('\n').map(model => model.trim()).filter(Boolean))]
-  const isTriageProvider = form.integration_type === triageProviderType
-  const isMcp = form.integration_type === triageMcpType
+  const isAiTriageProvider = [aiTriageProviderType, legacyTriageProviderType].includes(form.integration_type)
+  const isMcp = [aiTriageMcpType, legacyTriageMcpType].includes(form.integration_type)
   const isCloudflare = provider.provider === 'cloudflare'
   const isAzure = provider.provider === 'azure'
   const isGateway = ['custom', 'litellm'].includes(provider.provider)
@@ -176,7 +184,7 @@ function Connections({ ai = false }: { ai?: boolean }) {
 
   const createMutation = useMutation({
     mutationFn: () => {
-      if (isTriageProvider) {
+      if (isAiTriageProvider) {
         const config = {
           ...connectionConfig(),
           models: modelIds,
@@ -184,7 +192,7 @@ function Connections({ ai = false }: { ai?: boolean }) {
         }
         return editing
           ? client.update(editing, { name: form.name, config })
-          : client.create({ integration_type: triageProviderType, name: form.name, config })
+          : client.create({ integration_type: aiTriageProviderType, name: form.name, config })
       }
       let config: Record<string, unknown>
       try {
@@ -267,19 +275,19 @@ function Connections({ ai = false }: { ai?: boolean }) {
       <Dialog open={showDialog} onClose={() => setShowDialog(false)}>
         <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col">
           <DialogHeader onClose={() => setShowDialog(false)}>
-            <DialogTitle>{editing ? (isMcp ? 'Edit MCP Server' : 'Edit AI Provider') : ai ? 'Add AI connection' : 'Add Integration'}</DialogTitle>
+            <DialogTitle>{editing ? (isMcp ? 'Edit AI Triage MCP Server' : 'Edit AI Triage Provider') : ai ? 'Add AI connection' : 'Add Integration'}</DialogTitle>
           </DialogHeader>
           <DialogBody className="min-h-0 space-y-3 overflow-y-auto">
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>Type</Label>
-                {editing ? <div className="text-sm text-heading">{isMcp ? 'MCP Server' : 'AI Provider'}</div> : <Select
+                {editing ? <div className="text-sm text-heading">{isMcp ? 'AI Triage MCP Server' : 'AI Triage Provider'}</div> : <Select
                   value={form.integration_type}
                   onChange={(v) => setForm({
                     ...form,
                     integration_type: v,
                     config: '{}',
-                    name: form.name || (v === triageProviderType ? 'AI Provider' : ''),
+                    name: form.name || (v === aiTriageProviderType ? 'AI Triage Provider' : ''),
                   })}
                   options={[
                     { value: '', label: 'Select type...' },
@@ -296,17 +304,17 @@ function Connections({ ai = false }: { ai?: boolean }) {
                 <Input
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder={isTriageProvider ? 'My AI provider' : 'My VirusTotal'}
+                  placeholder={isAiTriageProvider ? 'My AI provider' : 'My VirusTotal'}
                 />
               </div>
             </div>
-            {isTriageProvider ? (
+            {isAiTriageProvider ? (
               <>
                 <p className="text-sm text-muted">
                   Enable one provider for incident triage.
                 </p>
-                <Label htmlFor="triage-provider">Provider</Label>
-                <Select id="triage-provider" value={provider.provider}
+                <Label htmlFor="ai-triage-provider">Provider</Label>
+                <Select id="ai-triage-provider" value={provider.provider}
                   onChange={(v) => updateConnection({
                     ...emptyProvider, provider: v,
                     auth_mode: v === 'azure' ? 'header' : 'bearer',
@@ -335,7 +343,7 @@ function Connections({ ai = false }: { ai?: boolean }) {
                     <Input id="triage-base-url" type="url" placeholder={providerUrls[provider.provider]}
                       value={provider.base_url} onChange={(e) => updateConnection({ base_url: e.target.value })} />
                     {isAzure && <p className="text-sm text-muted">Use the Azure resource URL or its /openai/v1 base URL.</p>}
-                    {isGateway && <p className="text-sm text-muted">Approve the base URL in TRIAGE_PROVIDER_ENDPOINTS on the deployment.</p>}
+                    {isGateway && <p className="text-sm text-muted">Approve the base URL in AI_TRIAGE_PROVIDER_ENDPOINTS on the deployment.</p>}
                     {provider.provider === 'litellm' && (
                       <p className="text-sm text-muted">Leave blank to use the deployment’s TRIAGE_LITELLM_URL.</p>
                     )}
@@ -419,7 +427,7 @@ function Connections({ ai = false }: { ai?: boolean }) {
             ) : form.integration_type && <div>
               {isMcp && (
                 <p className="text-sm text-muted">
-                  Enter an HTTPS endpoint approved in TRIAGE_MCP_ENDPOINTS and list the read-only tools
+                  Enter an HTTPS endpoint approved in AI_TRIAGE_MCP_ENDPOINTS and list the read-only tools
                   that incident triage may use.
                 </p>
               )}
@@ -444,7 +452,7 @@ function Connections({ ai = false }: { ai?: boolean }) {
             <Button size="sm" variant="ghost" onClick={() => setShowDialog(false)}>Cancel</Button>
             <Button size="sm" variant="primary" onClick={() => createMutation.mutate()}
               disabled={createMutation.isPending || !form.integration_type || !form.name ||
-                (isTriageProvider && (missingConnection || !modelIds.length))}>
+                (isAiTriageProvider && (missingConnection || !modelIds.length))}>
               {editing ? 'Save' : 'Create'}
             </Button>
           </DialogFooter>
@@ -459,7 +467,9 @@ function Connections({ ai = false }: { ai?: boolean }) {
               <div className="flex-1 min-w-0">
                 <div className="text-sm text-heading font-medium">{int.name}</div>
                 <div className="text-[11px] text-muted">
-                  {availableTypes?.find(type => type.type === int.integration_type)?.display_name ?? int.integration_type}
+                  {ai && aiConnectionLabels[int.integration_type]
+                    ? aiConnectionLabels[int.integration_type]
+                    : availableTypes?.find(type => type.type === int.integration_type)?.display_name ?? int.integration_type}
                   {!ai && ` · owner: ${int.partner || 'Global / unowned'}`}
                 </div>
                 {int.provider_config && (

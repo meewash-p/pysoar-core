@@ -12,9 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from opensoar.api.deps import get_db
 from opensoar.auth.rbac import Permission, require_permission
 from opensoar.integrations.loader import IntegrationLoader
-from opensoar.integrations.triage_mcp import McpIntegrationConfig, TriageMcp
-from opensoar.integrations.triage_provider import (
-    TriageProvider,
+from opensoar.integrations.ai_triage_mcp import AiTriageMcp, AiTriageMcpConfig
+from opensoar.integrations.ai_triage_provider import (
+    AiTriageProvider,
     provider_settings,
     with_saved_provider_key,
 )
@@ -32,7 +32,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 
-_AI_CONNECTIONS = {TriageProvider.integration_type: TriageProvider, TriageMcp.integration_type: TriageMcp}
+_AI_CONNECTIONS = {
+    **dict.fromkeys(AiTriageProvider.integration_types, AiTriageProvider),
+    **dict.fromkeys(AiTriageMcp.integration_types, AiTriageMcp),
+}
 
 
 async def _ai_scope(request: Request) -> None:
@@ -80,9 +83,9 @@ def _validate_triage_integration(integration: IntegrationInstance) -> None:
     if integration.partner is not None or integration.tenant_id is not None:
         raise HTTPException(422, "AI triage integrations must be global")
     try:
-        if connector is TriageMcp and not integration.enabled:
-            McpIntegrationConfig.model_validate(integration.config)
-        elif connector is not TriageProvider or integration.enabled:
+        if connector is AiTriageMcp and not integration.enabled:
+            AiTriageMcpConfig.model_validate(integration.config)
+        elif connector is not AiTriageProvider or integration.enabled:
             connector(integration.config)
     except ValidationError:
         raise HTTPException(422, "Invalid MCP configuration. Check the sample config.") from None
@@ -92,11 +95,12 @@ def _validate_triage_integration(integration: IntegrationInstance) -> None:
 
 def _response(integration: IntegrationInstance) -> IntegrationResponse:
     response = IntegrationResponse.model_validate(integration)
-    if integration.integration_type == TriageProvider.integration_type:
+    connector = _AI_CONNECTIONS.get(integration.integration_type)
+    if connector is AiTriageProvider:
         response.provider_config = provider_settings(integration.config)
-    if integration.integration_type == TriageMcp.integration_type:
+    if connector is AiTriageMcp:
         try:
-            response.mcp_config = McpIntegrationConfig.model_validate(
+            response.mcp_config = AiTriageMcpConfig.model_validate(
                 integration.config
             ).model_dump(mode="json", exclude_none=True)
         except ValidationError:
@@ -121,7 +125,7 @@ async def discover_provider_models(
         if data.connection_id is not None:
             row = await session.scalar(_connection_query(request).where(
                 IntegrationInstance.id == data.connection_id,
-                IntegrationInstance.integration_type == TriageProvider.integration_type,
+                IntegrationInstance.integration_type.in_(AiTriageProvider.integration_types),
             ))
             if row is None:
                 raise HTTPException(404, "AI provider not found")
@@ -130,7 +134,7 @@ async def discover_provider_models(
                 analyst=analyst, request=request, session=session,
             )
             config = with_saved_provider_key(config, row.config)
-        provider = TriageProvider(config, discovery=True)
+        provider = AiTriageProvider(config, discovery=True)
         await session.rollback()
         models, source = await provider.list_models()
     except ValueError as exc:
@@ -239,7 +243,7 @@ async def update_integration(
 
     update_data = update.model_dump(exclude_unset=True)
     config = update_data.get("config")
-    if integration.integration_type == TriageProvider.integration_type and isinstance(config, dict):
+    if _AI_CONNECTIONS.get(integration.integration_type) is AiTriageProvider and isinstance(config, dict):
         try:
             update_data["config"] = with_saved_provider_key(config, integration.config)
         except ValueError as exc:

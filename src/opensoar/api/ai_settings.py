@@ -45,7 +45,7 @@ async def ai_settings(request: Request, session: DatabaseSession):
             for profile in catalog.profiles.values()
         ],
         "catalog_error": error,
-        "mcp_endpoints": sorted(settings.triage_mcp_endpoints),
+        "mcp_endpoints": sorted(settings.ai_triage_mcp_endpoints),
         "supports_triage": (
             triage_plugins_supported() and not getattr(request.app.state, "tenant_access_validators", ())
         ),

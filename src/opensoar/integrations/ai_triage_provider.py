@@ -58,7 +58,7 @@ def _base_url(value: str, kind: ProviderKind) -> str:
         raise ValueError("Enter an HTTP(S) base URL without credentials, query, or fragment") from None
     if kind == "azure" and not parts.path:
         url += "/openai/v1"
-    approved = {endpoint.rstrip("/") for endpoint in settings.triage_provider_endpoints}
+    approved = {endpoint.rstrip("/") for endpoint in settings.ai_triage_provider_endpoints}
     if kind == "litellm" and settings.triage_litellm_url:
         approved.add(settings.triage_litellm_url.rstrip("/"))
     azure = (
@@ -67,7 +67,7 @@ def _base_url(value: str, kind: ProviderKind) -> str:
         and re.fullmatch(r"[a-z0-9-]+\.(openai\.azure\.com|services\.ai\.azure\.com)", parts.hostname)
     )
     if url not in {_OPENAI_URL, _GEMINI_URL} and url not in approved and not azure:
-        raise ValueError("Approve this exact base URL in TRIAGE_PROVIDER_ENDPOINTS")
+        raise ValueError("Approve this exact base URL in AI_TRIAGE_PROVIDER_ENDPOINTS")
     return url
 
 
@@ -90,8 +90,10 @@ def provider_settings(config: dict) -> dict | None:
     }
 
 
-class TriageProvider:
-    integration_type = "ai_triage"
+class AiTriageProvider:
+    integration_type = "ai_triage_provider"
+    legacy_integration_type = "ai_triage"
+    integration_types = (integration_type, legacy_integration_type)
 
     def __init__(self, config: dict, *, discovery: bool = False) -> None:
         try:
@@ -247,17 +249,17 @@ def with_saved_provider_key(config: dict, saved: dict) -> dict:
     if "api_key" in config or config.get("auth_mode") == "none" or not saved.get("api_key"):
         return config
     candidate = {**config, "api_key": saved["api_key"]}
-    if TriageProvider(candidate, discovery=True).credential_scope != TriageProvider(
+    if AiTriageProvider(candidate, discovery=True).credential_scope != AiTriageProvider(
         saved, discovery=True,
     ).credential_scope:
         raise ValueError("Enter a key when changing the provider endpoint or authentication")
     return candidate
 
 
-async def load_triage_provider(session: AsyncSession) -> TriageProvider | None:
+async def load_ai_triage_provider(session: AsyncSession) -> AiTriageProvider | None:
     configs = (await session.scalars(
         select(IntegrationInstance.config).where(
-            IntegrationInstance.integration_type == TriageProvider.integration_type,
+            IntegrationInstance.integration_type.in_(AiTriageProvider.integration_types),
             IntegrationInstance.enabled.is_(True),
             IntegrationInstance.tenant_id.is_(None),
             IntegrationInstance.partner.is_(None),
@@ -265,4 +267,4 @@ async def load_triage_provider(session: AsyncSession) -> TriageProvider | None:
     )).all()
     if len(configs) > 1:
         raise ValueError("Enable only one AI triage provider in Settings")
-    return TriageProvider(configs[0]) if configs else None
+    return AiTriageProvider(configs[0]) if configs else None

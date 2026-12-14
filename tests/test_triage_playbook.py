@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from opensoar.config import settings
 from opensoar.core.decorators import ExecutionContext, set_execution_context
-from opensoar.integrations.triage_provider import TriageProvider
+from opensoar.integrations.ai_triage_provider import AiTriageProvider
 from opensoar.models.activity import Activity
 from opensoar.models.alert import Alert
 from opensoar.models.analyst import Analyst
@@ -85,9 +85,9 @@ async def test_triage_applies_one_audited_severity_change_and_comment(
     expected_model = model or "original"
     if model is not None:
         payload["model"] = model
-        provider = TriageProvider({"api_key": "test-key", "models": ["fast-model", "deep-model"]})
+        provider = AiTriageProvider({"api_key": "test-key", "models": ["fast-model", "deep-model"]})
         monkeypatch.setattr(
-            "opensoar.triage.config.load_triage_provider", AsyncMock(return_value=provider),
+            "opensoar.triage.config.load_ai_triage_provider", AsyncMock(return_value=provider),
         )
 
     async def investigate(profile, evidence, *, indicators, assets, provider=None, trace=None):
