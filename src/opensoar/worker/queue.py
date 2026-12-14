@@ -83,13 +83,16 @@ async def enqueue(
         await session.execute(text("SELECT 1"))
         raw = await session.connection()
         driver = (await raw.get_raw_connection()).driver_connection
+        exclude = None
+        if envelope.triage_input is None:
+            exclude = {"triage_input": True}
+        elif envelope.triage_input.model is None:
+            exclude = {"triage_input": {"model"}}
         jobs = await Queries.from_asyncpg_connection(
             driver, settings=_queue_settings()
         ).enqueue(
             entrypoint_for(priority),
-            envelope.model_dump_json(
-                exclude={"triage_input"} if envelope.triage_input is None else None
-            ).encode(),
+            envelope.model_dump_json(exclude=exclude).encode(),
             priority=priority_for(priority),
             dedupe_key=dedupe_key,
             on_conflict="skip" if dedupe_key else "raise",
@@ -171,7 +174,7 @@ async def enqueue_triage(session: AsyncSession, request: TriageInput) -> uuid.UU
         execute_playbook_task.delay(
             TRIAGE_QUEUE_NAME,
             submission_id=str(submission_id),
-            triage_input=request.model_dump(mode="json"),
+            triage_input=request.model_dump(mode="json", exclude_none=True),
             priority="low",
         )
     else:

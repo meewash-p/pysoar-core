@@ -41,10 +41,16 @@ class Settings(BaseSettings):
     greynoise_api_key: str | None = None
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
+    openai_api_base: str | None = Field(
+        default=None, validation_alias=AliasChoices("OPENAI_API_BASE", "OPENAI_BASE_URL"),
+    )
     ollama_url: str | None = None
     llm_model: str | None = None
     triage_agent_dir: str | None = None
     triage_default_agent: str | None = None
+    triage_litellm_url: str | None = None
+    triage_provider_endpoints: list[str] = Field(default_factory=list)
+    triage_mcp_endpoints: dict[str, str | None] = Field(default_factory=dict)
     # Semantic alert deduplication (issue #81).
     ai_embedding_provider: str | None = None
     ai_embedding_model: str | None = None

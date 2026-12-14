@@ -19,6 +19,8 @@ TRIAGE_PERMISSIONS = (
 )
 
 AgentId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")]
+MODEL_ID_PATTERN = r"[A-Za-z0-9@][A-Za-z0-9_./:-]{0,149}"
+ModelId = Annotated[str, StringConstraints(pattern=f"^{MODEL_ID_PATTERN}$")]
 
 
 class TriageInput(BaseModel):
@@ -29,6 +31,7 @@ class TriageInput(BaseModel):
     incident_id: UUID
     requester_id: UUID
     agent_id: AgentId
+    model: ModelId | None = None
 
 
 def has_triage_permissions(role: str) -> bool:
