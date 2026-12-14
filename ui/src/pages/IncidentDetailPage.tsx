@@ -48,6 +48,7 @@ const ACTION_COLORS: Record<string, string> = {
 
 function IncidentTriageAction({ incidentId }: { incidentId: string }) {
   const [agentId, setAgentId] = useState('')
+  const [model, setModel] = useState('')
   const queryClient = useQueryClient()
   const toast = useToast()
   const { data } = useQuery({
@@ -63,8 +64,9 @@ function IncidentTriageAction({ incidentId }: { incidentId: string }) {
   })
 
   const triage = useMutation({
-    mutationFn: (selected: string) => api.incidents.triage(incidentId, selected),
-    onError: () => toast.error('Failed to queue triage'),
+    mutationFn: ({ agentId, model }: { agentId: string; model?: string }) =>
+      api.incidents.triage(incidentId, agentId, model),
+    onError: (error) => toast.error(error instanceof ApiError ? error.message : 'Failed to queue triage'),
   })
   const runId = triage.data?.run_id
   const run = useQuery({
@@ -101,6 +103,8 @@ function IncidentTriageAction({ incidentId }: { incidentId: string }) {
     ?? agents.find(agent => agent.id === data?.default_agent)
     ?? agents[0]
   if (!selected) return null
+  const models = data?.models ?? []
+  const selectedModel = models.includes(model) ? model : models[0]
 
   let statusText = `Triage ${status && status !== 'pending' ? status : 'queued'}`
   if (unavailable) {
@@ -111,6 +115,7 @@ function IncidentTriageAction({ incidentId }: { incidentId: string }) {
       case 'confirmed': statusText = 'Triage completed. Severity confirmed.'; break
       case 'incomplete': statusText = 'Triage incomplete. Severity unchanged.'; break
       case 'stale': statusText = 'Incident changed during triage. Severity unchanged.'; break
+      case 'comment_only': statusText = 'Triage completed. Severity unchanged.'; break
       default: statusText = 'Triage completed'
     }
   }
@@ -128,10 +133,17 @@ function IncidentTriageAction({ incidentId }: { incidentId: string }) {
           />
         </>
       )}
+      {models.length > 1 && (
+        <>
+          <label htmlFor="triage-model" className="sr-only">Triage model</label>
+          <Select id="triage-model" value={selectedModel} onChange={setModel}
+            options={models.map(id => ({ value: id, label: id }))} />
+        </>
+      )}
       <Button
         variant="ghost"
         size="sm"
-        onClick={() => triage.mutate(selected.id)}
+        onClick={() => triage.mutate({ agentId: selected.id, model: models.length > 1 ? selectedModel : undefined })}
         disabled={triage.isPending || (!!runId && !finished && !unavailable)}
       >
         Run triage
@@ -481,7 +493,7 @@ export function IncidentDetailPage() {
                   {incident.alert_count} alert{incident.alert_count !== 1 ? 's' : ''}
                 </span>
               </div>
-              {!isClosed && <IncidentTriageAction key={incident.id} incidentId={incident.id} />}
+              <IncidentTriageAction key={incident.id} incidentId={incident.id} />
             </CardContent>
           </Card>
         </StaggerChild>

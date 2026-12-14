@@ -91,6 +91,7 @@ describe('IncidentDetailPage', () => {
     vi.mocked(api.incidents.triageAgents).mockResolvedValue({
       agents: [{ id: 'default', description: 'Default agent' }, { id: 'network', description: 'Network agent' }],
       default_agent: 'default',
+      models: ['fast-model', 'deep-model'],
     })
     const queueTriage = vi.spyOn(api.incidents, 'triage')
       .mockResolvedValue({ submission_id: 'submission-1', run_id: 'run-1' })
@@ -107,9 +108,12 @@ describe('IncidentDetailPage', () => {
     const agent = await screen.findByRole('combobox', { name: 'Triage agent' })
     expect(agent).toHaveValue('default')
     await userEvent.selectOptions(agent, 'network')
+    const model = screen.getByRole('combobox', { name: 'Triage model' })
+    expect(model).toHaveValue('fast-model')
+    await userEvent.selectOptions(model, 'deep-model')
     const runButton = screen.getByRole('button', { name: 'Run triage' })
     await userEvent.click(runButton)
-    expect(queueTriage).toHaveBeenCalledWith('inc-1', 'network')
+    expect(queueTriage).toHaveBeenCalledWith('inc-1', 'network', 'deep-model')
     expect(await screen.findByText('Triage queued')).toBeInTheDocument()
     expect(runButton).toBeDisabled()
     await waitFor(() => expect(getRun).toHaveBeenCalledWith('run-1'))

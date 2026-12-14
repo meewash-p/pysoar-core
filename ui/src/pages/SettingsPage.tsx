@@ -3,9 +3,9 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   Settings, Plug, Key, Users, Plus, Trash2, Shield,
-  CheckCircle, XCircle, Copy, Heart, Loader2, CalendarDays, Play, Building2,
+  CheckCircle, XCircle, Copy, Heart, Loader2, CalendarDays, Play, Building2, Bot,
 } from 'lucide-react'
-import { api, type Integration } from '@/api'
+import { api, type Integration, type TriagePolicy } from '@/api'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { Button } from '@/components/ui/Button'
 import { Tabs } from '@/components/ui/Tabs'
@@ -20,37 +20,154 @@ import { useToast } from '@/components/ui/Toast'
 import { useAuth } from '@/contexts/AuthContext'
 
 const ease = [0.25, 0.1, 0.25, 1] as [number, number, number, number]
+const triageProviderType = 'ai_triage'
+const triageMcpType = 'triage_mcp'
+const emptyIntegration = { integration_type: '', name: '', config: '{}' }
+const emptyProvider = {
+  provider: 'openai', api_key: '', models: '', account_id: '', gateway_id: '',
+  base_url: '', auth_mode: 'bearer', auth_header: '', disabledModels: [] as string[],
+}
+const aiConnectionTypes = [
+  { type: triageProviderType, display_name: 'AI Provider' },
+  { type: triageMcpType, display_name: 'MCP Server' },
+]
+const providerUrls: Record<string, string> = {
+  openai: 'https://api.openai.com/v1',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
+  azure: 'https://your-resource.openai.azure.com/openai/v1',
+  litellm: 'https://litellm.example.com/v1',
+  custom: 'https://gateway.example.com/v1',
+}
+const integrationExamples: Record<string, Record<string, unknown>> = {
+  elastic: { url: 'https://elastic.example.com:9200', api_key: 'YOUR_API_KEY' },
+  virustotal: { api_key: 'YOUR_API_KEY' },
+  abuseipdb: { api_key: 'YOUR_API_KEY' },
+  shodan: { api_key: 'YOUR_API_KEY' },
+  greynoise: { api_key: 'YOUR_API_KEY' },
+  slack: { webhook_url: 'https://hooks.slack.com/services/TEAM/CHANNEL/TOKEN' },
+  email: { smtp_host: 'smtp.example.com', smtp_port: 587, use_tls: true, username: 'alerts@example.com', password: 'YOUR_SMTP_PASSWORD', from_address: 'alerts@example.com' },
+  splunk: { url: 'https://splunk.example.com:8089', token: 'YOUR_SPLUNK_TOKEN' },
+  msdefender: { tenant_id: 'YOUR_TENANT_ID', client_id: 'YOUR_CLIENT_ID', client_secret: 'YOUR_CLIENT_SECRET' },
+  [triageMcpType]: {
+    server: 'inventory',
+    url: 'https://inventory.example.net/mcp',
+    tools: {
+      lookup_host: {
+        argument: 'hostname', scope: 'asset',
+        description: 'Read inventory for an observed host',
+        response_fields: ['asset_type', 'criticality'],
+      },
+    },
+  },
+}
 
-type Tab = 'integrations' | 'api-keys' | 'analysts' | 'enterprise'
+type Tab = 'integrations' | 'ai' | 'api-keys' | 'analysts' | 'enterprise'
 
-function IntegrationsTab() {
+function Connections({ ai = false }: { ai?: boolean }) {
   const queryClient = useQueryClient()
   const toast = useToast()
   const { analyst } = useAuth()
   const [showDialog, setShowDialog] = useState(false)
-  const [form, setForm] = useState({ integration_type: '', name: '', config: '{}' })
+  const [form, setForm] = useState(emptyIntegration)
+  const [provider, setProvider] = useState(emptyProvider)
+  const [editing, setEditing] = useState<string | null>(null)
+  const [hasKey, setHasKey] = useState(false)
+  const client = ai ? api.aiConnections : api.integrations
+  const queryKey = [ai ? 'ai-connections' : 'integrations']
+  const modelIds = [...new Set(provider.models.split('\n').map(model => model.trim()).filter(Boolean))]
+  const isTriageProvider = form.integration_type === triageProviderType
+  const isMcp = form.integration_type === triageMcpType
+  const isCloudflare = provider.provider === 'cloudflare'
+  const isAzure = provider.provider === 'azure'
+  const isGateway = ['custom', 'litellm'].includes(provider.provider)
+  const missingConnection = (provider.auth_mode !== 'none' && !hasKey && !provider.api_key.trim())
+    || (isCloudflare && !provider.account_id.trim())
+    || ((isAzure || provider.provider === 'custom') && !provider.base_url.trim())
+  const example = integrationExamples[form.integration_type]
+
+  function connectionConfig() {
+    return {
+      provider: provider.provider,
+      auth_mode: provider.auth_mode,
+      ...(provider.auth_mode === 'header' ? { auth_header: provider.auth_header.trim() || null } : {}),
+      ...(provider.auth_mode !== 'none' && provider.api_key.trim() ? { api_key: provider.api_key.trim() } : {}),
+      ...(isCloudflare ? {
+        account_id: provider.account_id.trim(),
+        gateway_id: provider.gateway_id.trim() || null,
+      } : { base_url: provider.base_url.trim() || null }),
+    }
+  }
+
+  const modelDiscovery = useMutation({
+    mutationFn: () => api.aiConnections.models(connectionConfig(), editing),
+  })
+
+  function updateConnection(fields: Partial<typeof emptyProvider>) {
+    modelDiscovery.reset()
+    setProvider({ ...provider, ...fields })
+  }
+
+  function refreshConnections() {
+    queryClient.invalidateQueries({ queryKey })
+    if (ai) {
+      queryClient.invalidateQueries({ queryKey: ['ai-settings'] })
+      queryClient.invalidateQueries({ queryKey: ['incident-triage-agents'] })
+    }
+  }
+
+  function openIntegration(integration?: Integration) {
+    modelDiscovery.reset()
+    setEditing(integration?.id ?? null)
+    setForm(integration
+      ? {
+          integration_type: integration.integration_type,
+          name: integration.name,
+          config: JSON.stringify(integration.mcp_config ?? {}, null, 2),
+        }
+      : emptyIntegration)
+    const config = integration?.provider_config
+    setHasKey(Boolean(config?.has_api_key))
+    setProvider(config ? {
+      ...emptyProvider,
+      provider: config.provider,
+      models: config.models.join('\n'),
+      account_id: config.account_id ?? '',
+      gateway_id: config.gateway_id ?? '',
+      base_url: config.base_url ?? '',
+      auth_mode: config.auth_mode ?? 'bearer',
+      auth_header: config.auth_header ?? '',
+      disabledModels: config.models.filter(model => config.enabled_models && !config.enabled_models.includes(model)),
+    } : emptyProvider)
+    setShowDialog(true)
+  }
 
   const { data: integrations, isLoading } = useQuery({
-    queryKey: ['integrations'],
-    queryFn: api.integrations.list,
+    queryKey,
+    queryFn: client.list,
   })
 
-  const { data: availableTypes } = useQuery({
+  const { data: integrationTypes } = useQuery({
     queryKey: ['integration-types'],
     queryFn: api.integrations.types,
+    enabled: !ai,
   })
+  const availableTypes = ai ? aiConnectionTypes : integrationTypes
 
   const { data: tenants = [] } = useQuery({
     queryKey: ['integration-owner-tenants'],
     queryFn: api.tenants.list,
-    enabled: analyst?.role === 'admin',
+    enabled: !ai && analyst?.role === 'admin',
     retry: false,
   })
 
   const healthMutation = useMutation({
-    mutationFn: (id: string) => api.integrations.healthCheck(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['integrations'] })
+    mutationFn: (id: string) => client.healthCheck(id),
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey })
+      if (ai) {
+        if (result.healthy) toast.success(result.message)
+        else toast.error(result.message)
+      }
     },
     onError: () => {
       toast.error('Health check failed')
@@ -59,29 +176,45 @@ function IntegrationsTab() {
 
   const createMutation = useMutation({
     mutationFn: () => {
-      let config: Record<string, unknown> = {}
-      try { config = JSON.parse(form.config) } catch { /* keep empty */ }
-      return api.integrations.create({
+      if (isTriageProvider) {
+        const config = {
+          ...connectionConfig(),
+          models: modelIds,
+          enabled_models: modelIds.filter(model => !provider.disabledModels.includes(model)),
+        }
+        return editing
+          ? client.update(editing, { name: form.name, config })
+          : client.create({ integration_type: triageProviderType, name: form.name, config })
+      }
+      let config: Record<string, unknown>
+      try {
+        config = JSON.parse(form.config)
+        if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error()
+      } catch {
+        throw new Error('Config must be a valid JSON object.')
+      }
+      if (editing) return client.update(editing, { name: form.name, config })
+      return client.create({
         integration_type: form.integration_type,
         name: form.name,
         config,
       })
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['integrations'] })
+      refreshConnections()
       setShowDialog(false)
-      setForm({ integration_type: '', name: '', config: '{}' })
-      toast.success('Integration created')
+      setProvider(emptyProvider)
+      toast.success(editing ? 'Settings updated' : ai ? 'Connection added' : 'Integration created')
     },
-    onError: () => {
-      toast.error('Failed to create integration')
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : 'Failed to save integration')
     },
   })
 
   const toggleMutation = useMutation({
-    mutationFn: (i: Integration) => api.integrations.update(i.id, { enabled: !i.enabled }),
+    mutationFn: (i: Integration) => client.update(i.id, { enabled: !i.enabled }),
     onSuccess: (_data, i) => {
-      queryClient.invalidateQueries({ queryKey: ['integrations'] })
+      refreshConnections()
       toast.success(`Integration ${i.enabled ? 'disabled' : 'enabled'}`)
     },
     onError: () => {
@@ -90,9 +223,9 @@ function IntegrationsTab() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.integrations.delete(id),
+    mutationFn: (id: string) => client.delete(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['integrations'] })
+      refreshConnections()
       toast.success('Integration deleted')
     },
     onError: () => {
@@ -125,24 +258,29 @@ function IntegrationsTab() {
   return (
     <div>
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-sm font-medium text-heading m-0">Configured Integrations</h3>
-        <Button size="sm" onClick={() => setShowDialog(true)}>
-          <Plus size={14} /> Add Integration
+        <h3 className="text-sm font-medium text-heading m-0">{ai ? 'Provider and MCP connections' : 'Configured Integrations'}</h3>
+        <Button size="sm" onClick={() => openIntegration()}>
+          <Plus size={14} /> {ai ? 'Add connection' : 'Add Integration'}
         </Button>
       </div>
 
       <Dialog open={showDialog} onClose={() => setShowDialog(false)}>
-        <DialogContent>
+        <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col">
           <DialogHeader onClose={() => setShowDialog(false)}>
-            <DialogTitle>Add Integration</DialogTitle>
+            <DialogTitle>{editing ? (isMcp ? 'Edit MCP Server' : 'Edit AI Provider') : ai ? 'Add AI connection' : 'Add Integration'}</DialogTitle>
           </DialogHeader>
-          <DialogBody className="space-y-3">
+          <DialogBody className="min-h-0 space-y-3 overflow-y-auto">
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>Type</Label>
-                <Select
+                {editing ? <div className="text-sm text-heading">{isMcp ? 'MCP Server' : 'AI Provider'}</div> : <Select
                   value={form.integration_type}
-                  onChange={(v) => setForm({ ...form, integration_type: v })}
+                  onChange={(v) => setForm({
+                    ...form,
+                    integration_type: v,
+                    config: '{}',
+                    name: form.name || (v === triageProviderType ? 'AI Provider' : ''),
+                  })}
                   options={[
                     { value: '', label: 'Select type...' },
                     ...(availableTypes || []).map((t) => ({
@@ -151,18 +289,140 @@ function IntegrationsTab() {
                     })),
                   ]}
                   className="w-full"
-                />
+                />}
               </div>
               <div>
                 <Label>Name</Label>
                 <Input
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder="My VirusTotal"
+                  placeholder={isTriageProvider ? 'My AI provider' : 'My VirusTotal'}
                 />
               </div>
             </div>
-            <div>
+            {isTriageProvider ? (
+              <>
+                <p className="text-sm text-muted">
+                  Enable one provider for incident triage.
+                </p>
+                <Label htmlFor="triage-provider">Provider</Label>
+                <Select id="triage-provider" value={provider.provider}
+                  onChange={(v) => updateConnection({
+                    ...emptyProvider, provider: v,
+                    auth_mode: v === 'azure' ? 'header' : 'bearer',
+                    auth_header: v === 'azure' ? 'api-key' : '',
+                  })}
+                  options={[
+                    { value: 'openai', label: 'OpenAI' },
+                    { value: 'gemini', label: 'Google Gemini (AI Studio)' },
+                    { value: 'cloudflare', label: 'Cloudflare AI Gateway' },
+                    { value: 'azure', label: 'Azure OpenAI' },
+                    { value: 'litellm', label: 'LiteLLM Gateway' },
+                    { value: 'custom', label: 'Custom OpenAI-compatible API' },
+                  ]} />
+                {isCloudflare ? (
+                  <>
+                    <Label htmlFor="triage-account">Cloudflare account ID</Label>
+                    <Input id="triage-account" value={provider.account_id}
+                      onChange={(e) => updateConnection({ account_id: e.target.value })} />
+                    <Label htmlFor="triage-gateway">Cloudflare gateway ID (optional)</Label>
+                    <Input id="triage-gateway" value={provider.gateway_id}
+                      onChange={(e) => updateConnection({ gateway_id: e.target.value })} />
+                  </>
+                ) : (
+                  <>
+                    <Label htmlFor="triage-base-url">Base URL</Label>
+                    <Input id="triage-base-url" type="url" placeholder={providerUrls[provider.provider]}
+                      value={provider.base_url} onChange={(e) => updateConnection({ base_url: e.target.value })} />
+                    {isAzure && <p className="text-sm text-muted">Use the Azure resource URL or its /openai/v1 base URL.</p>}
+                    {isGateway && <p className="text-sm text-muted">Approve the base URL in TRIAGE_PROVIDER_ENDPOINTS on the deployment.</p>}
+                    {provider.provider === 'litellm' && (
+                      <p className="text-sm text-muted">Leave blank to use the deployment’s TRIAGE_LITELLM_URL.</p>
+                    )}
+                  </>
+                )}
+                {(isGateway || isAzure) && (
+                  <>
+                    <Label htmlFor="triage-auth-mode">Authentication</Label>
+                    <Select id="triage-auth-mode" value={provider.auth_mode}
+                      onChange={(auth_mode) => updateConnection({ auth_mode })}
+                      options={[
+                        { value: 'bearer', label: 'Bearer token' },
+                        { value: 'header', label: 'API key header' },
+                        ...(isGateway ? [{ value: 'none', label: 'No authentication' }] : []),
+                      ]} />
+                  </>
+                )}
+                {provider.auth_mode === 'header' && (
+                  <>
+                    <Label htmlFor="triage-auth-header">Header name</Label>
+                    <Input id="triage-auth-header" placeholder={isAzure ? 'api-key' : 'X-API-Key'}
+                      value={provider.auth_header} onChange={(e) => updateConnection({ auth_header: e.target.value })} />
+                  </>
+                )}
+                {provider.auth_mode !== 'none' && (
+                  <>
+                    <Label htmlFor="triage-token">API key or token</Label>
+                    <Input id="triage-token" type="password" autoComplete="new-password" value={provider.api_key}
+                      placeholder={hasKey ? 'Leave blank to keep the key for this endpoint' : undefined}
+                      onChange={(e) => updateConnection({ api_key: e.target.value })} />
+                  </>
+                )}
+                <Button size="sm" onClick={() => modelDiscovery.mutate()}
+                  disabled={missingConnection || modelDiscovery.isPending}>
+                  {modelDiscovery.isPending ? 'Loading models…' : 'Load models'}
+                </Button>
+                {modelDiscovery.error && (
+                  <p role="alert" className="text-sm text-danger">{modelDiscovery.error.message}</p>
+                )}
+                {modelDiscovery.data && (
+                  <>
+                    <Label htmlFor="triage-discovered-model">Add discovered model</Label>
+                    <Select id="triage-discovered-model" value=""
+                      onChange={(id) => {
+                        if (id && !modelIds.includes(id)) setProvider({ ...provider, models: [...modelIds, id].join('\n') })
+                      }}
+                      options={[
+                        { value: '', label: modelDiscovery.data.models.length ? 'Select a model…' : 'No models returned' },
+                        ...modelDiscovery.data.models.filter(id => !modelIds.includes(id)).map(id => ({ value: id, label: id })),
+                      ]} />
+                    {modelDiscovery.data.source === 'catalog' && (
+                      <p className="text-sm text-muted">Public Cloudflare catalog. Model access depends on your account and gateway.</p>
+                    )}
+                  </>
+                )}
+                <Label htmlFor="triage-models">Model IDs</Label>
+                <Textarea id="triage-models" rows={3} value={provider.models}
+                  onChange={(e) => setProvider({ ...provider, models: e.target.value })} />
+                <p className="text-sm text-muted">
+                  {isAzure ? 'Enter Azure deployment names, one per line. ' : 'You can also enter model IDs or gateway aliases, one per line. '}
+                  The first enabled model is the default.
+                </p>
+                {modelIds.length > 0 && (
+                  <fieldset className="space-y-1">
+                    <legend className="text-sm text-muted">Enabled models</legend>
+                    {modelIds.map(model => (
+                      <label key={model} className="flex items-center gap-2 text-sm text-heading">
+                        <input type="checkbox" checked={!provider.disabledModels.includes(model)}
+                          onChange={event => setProvider({
+                            ...provider,
+                            disabledModels: event.target.checked
+                              ? provider.disabledModels.filter(disabled => disabled !== model)
+                              : [...provider.disabledModels, model],
+                          })} />
+                        {model}
+                      </label>
+                    ))}
+                  </fieldset>
+                )}
+              </>
+            ) : form.integration_type && <div>
+              {isMcp && (
+                <p className="text-sm text-muted">
+                  Enter an HTTPS endpoint approved in TRIAGE_MCP_ENDPOINTS and list the read-only tools
+                  that incident triage may use.
+                </p>
+              )}
               <Label>Config (JSON)</Label>
               <Textarea
                 value={form.config}
@@ -171,12 +431,21 @@ function IntegrationsTab() {
                 placeholder='{"api_key": "your-key-here"}'
                 className="font-mono"
               />
-            </div>
+              {example && <div className="mt-3 rounded-md border border-border p-3">
+                <p className="mb-1 text-sm font-medium text-heading">Sample config</p>
+                <pre className="overflow-auto text-xs text-text">{JSON.stringify(example, null, 2)}</pre>
+                <Button size="sm" variant="ghost" onClick={() => setForm({ ...form, config: JSON.stringify(example, null, 2) })}>
+                  Use sample config
+                </Button>
+              </div>}
+            </div>}
           </DialogBody>
           <DialogFooter>
             <Button size="sm" variant="ghost" onClick={() => setShowDialog(false)}>Cancel</Button>
-            <Button size="sm" variant="primary" onClick={() => createMutation.mutate()} disabled={!form.integration_type || !form.name}>
-              Create
+            <Button size="sm" variant="primary" onClick={() => createMutation.mutate()}
+              disabled={createMutation.isPending || !form.integration_type || !form.name ||
+                (isTriageProvider && (missingConnection || !modelIds.length))}>
+              {editing ? 'Save' : 'Create'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -190,9 +459,15 @@ function IntegrationsTab() {
               <div className="flex-1 min-w-0">
                 <div className="text-sm text-heading font-medium">{int.name}</div>
                 <div className="text-[11px] text-muted">
-                  {int.integration_type} · owner: {int.partner || 'Global / unowned'}
+                  {availableTypes?.find(type => type.type === int.integration_type)?.display_name ?? int.integration_type}
+                  {!ai && ` · owner: ${int.partner || 'Global / unowned'}`}
                 </div>
-                {analyst?.role === 'admin' && (
+                {int.provider_config && (
+                  <div className="text-[11px] text-muted">
+                    {(int.provider_config.enabled_models ?? int.provider_config.models).join(', ') || 'No models enabled'}
+                  </div>
+                )}
+                {!ai && analyst?.role === 'admin' && (
                   <div className="mt-2 max-w-xs">
                     <label htmlFor={`integration-owner-${int.id}`} className="block text-[11px] text-muted mb-1">
                       Assign owner
@@ -221,6 +496,9 @@ function IntegrationsTab() {
               <span className={`text-[11px] px-2 py-0.5 rounded ${int.enabled ? 'bg-success/15 text-success' : 'bg-muted/15 text-muted'}`}>
                 {int.enabled ? 'Enabled' : 'Disabled'}
               </span>
+              {ai && (
+                <Button size="sm" variant="ghost" onClick={() => openIntegration(int)}>Edit</Button>
+              )}
               <button
                 onClick={() => healthMutation.mutate(int.id)}
                 disabled={healthMutation.isPending}
@@ -242,7 +520,88 @@ function IntegrationsTab() {
           ))}
         </Card>
       ) : (
-        <EmptyState icon={<Plug size={28} />} title="No integrations" description="Add an integration to connect external services" />
+        <EmptyState icon={<Plug size={28} />} title={ai ? 'No AI connections' : 'No integrations'}
+          description={ai ? 'Triage requires a model provider. MCP servers add optional lookup tools.' : 'Add an integration to connect external services'} />
+      )}
+    </div>
+  )
+}
+
+function AiTab() {
+  const queryClient = useQueryClient()
+  const toast = useToast()
+  const [draft, setDraft] = useState<TriagePolicy | null>(null)
+  const settings = useQuery({ queryKey: ['ai-settings'], queryFn: api.aiSettings.get })
+  const save = useMutation({
+    mutationFn: api.aiSettings.updatePolicy,
+    onSuccess: (policy) => {
+      queryClient.setQueryData(['ai-settings'], current => current && { ...current, policy })
+      setDraft(null)
+      queryClient.invalidateQueries({ queryKey: ['ai-settings'] })
+      queryClient.invalidateQueries({ queryKey: ['incident-triage-agents'] })
+      toast.success('AI policy saved')
+    },
+    onError: (error) => toast.error(error instanceof Error ? error.message : 'Could not save AI policy'),
+  })
+  const current = settings.data
+  const policy = draft ?? current?.policy
+
+  return (
+    <div className="space-y-6">
+      <Connections ai />
+      {settings.isPending && <CardSkeleton lines={3} />}
+      {settings.isError && <p role="alert" className="text-sm text-danger">Could not load AI settings.</p>}
+      {current && policy && (
+        <>
+          <p className="text-sm text-muted">
+            {current.provider_source === 'settings'
+              ? 'Triage uses the enabled provider saved here.'
+              : current.provider_source === 'environment'
+                ? 'Triage uses OPENAI_API_KEY from the deployment and models from the mounted profiles.'
+                : 'No active triage provider.'}
+          </p>
+          <Card className="space-y-3 p-4">
+            <h3 className="m-0 text-sm font-medium text-heading">Triage permissions</h3>
+            {!current.supports_triage && (
+              <p className="text-sm text-danger">Incident triage is unavailable on this deployment.</p>
+            )}
+            <p className="text-sm text-muted">Analysts can run triage from incidents they can access.</p>
+            <label className="flex items-center gap-2 text-sm text-heading">
+              <input type="checkbox" checked={policy.severity_updates}
+                onChange={event => setDraft({ severity_updates: event.target.checked })} />
+              Allow triage to change incident severity
+            </label>
+            <Button size="sm" onClick={() => save.mutate(policy)} disabled={!draft || save.isPending}>
+              Save AI policy
+            </Button>
+            <dl className="space-y-2 border-t border-border pt-3 text-sm text-muted">
+              <div><dt className="font-medium text-heading">Agent capabilities</dt>
+                <dd>Incident evidence, temporary notes, and approved MCP lookups selected by the agent profile.</dd></div>
+              <div><dt className="font-medium text-heading">Approved URLs for saved MCP servers</dt>
+                <dd className="break-all">{current.mcp_endpoints.join(', ') || 'None configured'}</dd></div>
+              <div><dt className="font-medium text-heading">Worker isolation</dt>
+                <dd>The deployment controls pod filesystem, resource limits and network egress.</dd></div>
+            </dl>
+          </Card>
+          <Card className="space-y-3 p-4">
+            <h3 className="m-0 text-sm font-medium text-heading">Agents and skills</h3>
+            {current.catalog_error && <p role="alert" className="text-sm text-danger">{current.catalog_error}</p>}
+            {!current.agents.length && !current.catalog_error && (
+              <p className="text-sm text-muted">Add a provider or mount a triage profile directory to load an agent.</p>
+            )}
+            {current.agents.map(agent => (
+              <div key={agent.id} className="space-y-1 border-t border-border pt-3 text-sm text-muted">
+                <div className="font-medium text-heading">{agent.id}{agent.id === current.default_agent && ' · Default'}</div>
+                <div>{agent.description}</div>
+                <div>Model: {agent.default_model}</div>
+                <div>MCP tools: {agent.tools.join(', ') || 'None'}</div>
+                {agent.skills.length > 0 && <ul className="ml-4 list-disc">
+                  {agent.skills.map(skill => <li key={skill.id}>{skill.id} — {skill.description}</li>)}
+                </ul>}
+              </div>
+            ))}
+          </Card>
+        </>
       )}
     </div>
   )
@@ -1687,6 +2046,7 @@ export function SettingsPage() {
           ? [{ value: 'enterprise', label: 'Enterprise', icon: <CalendarDays size={14} /> }]
           : [
               { value: 'integrations', label: 'Integrations', icon: <Plug size={14} /> },
+              { value: 'ai', label: 'AI', icon: <Bot size={14} /> },
               { value: 'api-keys', label: 'API Keys', icon: <Key size={14} /> },
               { value: 'analysts', label: 'Analysts', icon: <Users size={14} /> },
               { value: 'enterprise', label: 'Enterprise', icon: <CalendarDays size={14} /> },
@@ -1702,7 +2062,8 @@ export function SettingsPage() {
           exit={{ opacity: 0, y: -4 }}
           transition={{ duration: 0.15, ease }}
         >
-          {tab === 'integrations' && <IntegrationsTab />}
+          {tab === 'integrations' && <Connections />}
+          {tab === 'ai' && analyst.role === 'admin' && <AiTab />}
           {tab === 'api-keys' && <ApiKeysTab />}
           {tab === 'analysts' && <AnalystsTab />}
           {tab === 'enterprise' && <EnterpriseTab />}
