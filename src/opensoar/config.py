@@ -1,10 +1,18 @@
-from pydantic import model_validator
+from typing import Literal
+
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings
 from sqlalchemy.engine import make_url
 
 
 class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://opensoar:opensoar@localhost:5432/opensoar"
+    queue_backend: Literal["celery", "postgres"] = Field(
+        default="celery",
+        validation_alias=AliasChoices(
+            "OPENSOAR_QUEUE_BACKEND", "QUEUE_BACKEND", "queue_backend"
+        ),
+    )
     redis_url: str = "redis://localhost:6379/0"
     celery_broker_url: str | None = None
     playbook_dirs: str = "playbooks"
@@ -33,8 +41,22 @@ class Settings(BaseSettings):
     greynoise_api_key: str | None = None
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
+    openai_api_base: str | None = Field(
+        default=None, validation_alias=AliasChoices("OPENAI_API_BASE", "OPENAI_BASE_URL"),
+    )
     ollama_url: str | None = None
     llm_model: str | None = None
+    triage_agent_dir: str | None = "examples/triage"
+    triage_default_agent: str | None = None
+    triage_litellm_url: str | None = None
+    ai_triage_provider_endpoints: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("AI_TRIAGE_PROVIDER_ENDPOINTS", "TRIAGE_PROVIDER_ENDPOINTS"),
+    )
+    ai_triage_mcp_endpoints: dict[str, str | None] = Field(
+        default_factory=dict,
+        validation_alias=AliasChoices("AI_TRIAGE_MCP_ENDPOINTS", "TRIAGE_MCP_ENDPOINTS"),
+    )
     # Semantic alert deduplication (issue #81).
     ai_embedding_provider: str | None = None
     ai_embedding_model: str | None = None
@@ -56,6 +78,7 @@ class Settings(BaseSettings):
     incidents_retention_days: int = 730
     activities_retention_days: int = 365
     retention_grace_days: int = 30
+    retention_schedule_enabled: bool = False
 
     @property
     def playbook_directories(self) -> list[str]:

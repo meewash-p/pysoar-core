@@ -47,7 +47,11 @@ async def list_playbooks(
     session: AsyncSession = Depends(get_db),
     analyst: Analyst = Depends(require_permission(Permission.PLAYBOOKS_READ)),
 ):
-    query = select(PlaybookDefinition).order_by(
+    from opensoar.triage.contracts import TRIAGE_TRIGGER
+
+    query = select(PlaybookDefinition).where(
+        PlaybookDefinition.trigger_type.is_distinct_from(TRIAGE_TRIGGER)
+    ).order_by(
         PlaybookDefinition.execution_order,
         PlaybookDefinition.name,
     )
@@ -147,14 +151,19 @@ async def run_playbook(
         session=session,
     )
 
+    from opensoar.triage.contracts import TRIAGE_TRIGGER
+
+    if pb_def.trigger_type == TRIAGE_TRIGGER:
+        raise HTTPException(status_code=422, detail="Start AI triage from an incident")
+
     registry = get_playbook_registry()
     pb = registry.get(pb_def.name)
     if not pb:
         raise HTTPException(status_code=404, detail="Playbook not loaded in registry")
 
-    from opensoar.worker.tasks import execute_playbook_task
+    from opensoar.config import settings
+    from opensoar.worker.queue import enqueue_playbook
 
-    alert_id = str(run_request.alert_id) if run_request and run_request.alert_id else None
     if run_request and run_request.alert_id:
         alert = (
             await session.execute(select(Alert).where(Alert.id == run_request.alert_id))
@@ -172,9 +181,13 @@ async def run_playbook(
         )
         if analyst is not None and analyst.role != "admin" and pb_def.partner != alert.partner:
             raise HTTPException(status_code=403, detail="Playbook tenant scope does not match alert")
-    task = execute_playbook_task.delay(pb_def.name, alert_id)
+    task_id = await enqueue_playbook(
+        session, pb_def.name, run_request.alert_id if run_request else None
+    )
+    if settings.queue_backend == "postgres":
+        await session.commit()
 
     return {
         "message": f"Playbook '{pb_def.name}' triggered",
-        "celery_task_id": task.id,
+        "celery_task_id": task_id,
     }

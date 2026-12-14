@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Clock, Link2, Unlink, Shield, MessageSquare, Pencil, History, UserCheck, Users, Search } from 'lucide-react'
@@ -18,6 +18,7 @@ import { EmptyState } from '@/components/ui/EmptyState'
 import { useToast } from '@/components/ui/Toast'
 import { PageTransition, StaggerParent, StaggerChild } from '@/components/ui/PageTransition'
 import { useAuth } from '@/contexts/AuthContext'
+import { ApiError } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 import { timeAgo, formatDate } from '@/lib/utils'
 
@@ -43,6 +44,118 @@ const ACTION_COLORS: Record<string, string> = {
   alert_unlinked: 'var(--color-danger)',
   observable_added: 'var(--color-info)',
   comment: 'var(--color-text)',
+}
+
+function IncidentTriageAction({ incidentId }: { incidentId: string }) {
+  const [agentId, setAgentId] = useState('')
+  const [model, setModel] = useState('')
+  const queryClient = useQueryClient()
+  const toast = useToast()
+  const { data } = useQuery({
+    queryKey: ['incident-triage-agents', incidentId],
+    queryFn: async () => {
+      try {
+        return await api.incidents.triageAgents(incidentId)
+      } catch (error) {
+        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null
+        throw error
+      }
+    },
+  })
+
+  const triage = useMutation({
+    mutationFn: ({ agentId, model }: { agentId: string; model?: string }) =>
+      api.incidents.triage(incidentId, agentId, model),
+    onError: (error) => toast.error(error instanceof ApiError ? error.message : 'Failed to queue triage'),
+  })
+  const runId = triage.data?.run_id
+  const run = useQuery({
+    queryKey: ['run', runId],
+    enabled: !!runId,
+    queryFn: async () => {
+      try {
+        return await api.runs.get(runId!)
+      } catch (error) {
+        // The worker creates the run after the API accepts the job.
+        if (error instanceof ApiError && error.status === 404) return null
+        throw error
+      }
+    },
+    refetchInterval: (query) => {
+      if (query.state.status === 'error') return false
+      const current = query.state.data
+      if (!current) return query.state.dataUpdatedAt - triage.submittedAt < 120_000 ? 2000 : false
+      return current.status === 'pending' || current.status === 'running' ? 2000 : false
+    },
+  })
+
+  const status = run.data?.status
+  const finished = !!status && status !== 'pending' && status !== 'running'
+  const unavailable = run.isError || (!status && run.dataUpdatedAt - triage.submittedAt >= 120_000)
+  useEffect(() => {
+    if (!finished) return
+    void queryClient.invalidateQueries({ queryKey: ['incident', incidentId] })
+    void queryClient.invalidateQueries({ queryKey: ['incident-timeline', incidentId] })
+  }, [finished, incidentId, queryClient])
+
+  const agents = data?.agents ?? []
+  const selected = agents.find(agent => agent.id === agentId)
+    ?? agents.find(agent => agent.id === data?.default_agent)
+    ?? agents[0]
+  if (!selected) return null
+  const models = data?.models ?? []
+  const selectedModel = models.includes(model) ? model : models[0]
+
+  let statusText = `Triage ${status && status !== 'pending' ? status : 'queued'}`
+  if (unavailable) {
+    statusText = 'Triage status unavailable'
+  } else if (status === 'success') {
+    switch (run.data?.result?.outcome) {
+      case 'updated': statusText = 'Triage completed. Severity updated.'; break
+      case 'confirmed': statusText = 'Triage completed. Severity confirmed.'; break
+      case 'incomplete': statusText = 'Triage incomplete. Severity unchanged.'; break
+      case 'stale': statusText = 'Incident changed during triage. Severity unchanged.'; break
+      case 'comment_only': statusText = 'Triage completed. Severity unchanged.'; break
+      default: statusText = 'Triage completed'
+    }
+  }
+
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      {agents.length > 1 && (
+        <>
+          <label htmlFor="triage-agent" className="sr-only">Triage agent</label>
+          <Select
+            id="triage-agent"
+            value={selected.id}
+            onChange={setAgentId}
+            options={agents.map(agent => ({ value: agent.id, label: agent.id }))}
+          />
+        </>
+      )}
+      {models.length > 1 && (
+        <>
+          <label htmlFor="triage-model" className="sr-only">Triage model</label>
+          <Select id="triage-model" value={selectedModel} onChange={setModel}
+            options={models.map(id => ({ value: id, label: id }))} />
+        </>
+      )}
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={() => triage.mutate({ agentId: selected.id, model: models.length > 1 ? selectedModel : undefined })}
+        disabled={triage.isPending || (!!runId && !finished && !unavailable)}
+      >
+        Run triage
+      </Button>
+      {runId && (
+        <span role="status" className="text-xs text-muted">
+          {statusText}
+          {run.data && <Link to={`/runs/${runId}`} className="ml-2 text-accent">View run</Link>}
+        </span>
+      )}
+    </div>
+  )
 }
 
 function IncidentTimelineEntry({
@@ -380,6 +493,7 @@ export function IncidentDetailPage() {
                   {incident.alert_count} alert{incident.alert_count !== 1 ? 's' : ''}
                 </span>
               </div>
+              <IncidentTriageAction key={incident.id} incidentId={incident.id} />
             </CardContent>
           </Card>
         </StaggerChild>

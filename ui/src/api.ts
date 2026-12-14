@@ -306,6 +306,18 @@ export interface BulkOperationResult {
 }
 
 export interface Integration {
+  mcp_config?: Record<string, unknown> | null
+  provider_config?: {
+    provider: string
+    models: string[]
+    enabled_models: string[] | null
+    account_id: string | null
+    gateway_id: string | null
+    base_url: string | null
+    auth_mode: string
+    auth_header: string | null
+    has_api_key: boolean
+  } | null
   id: string
   integration_type: string
   name: string
@@ -314,6 +326,26 @@ export interface Integration {
   health_status: string | null
   last_health_check: string | null
   created_at: string
+}
+
+export interface TriagePolicy {
+  severity_updates: boolean
+}
+
+export interface AiSettings {
+  policy: TriagePolicy
+  default_agent: string | null
+  provider_source: 'settings' | 'environment' | null
+  agents: {
+    id: string
+    description: string
+    default_model: string
+    tools: string[]
+    skills: { id: string; description: string }[]
+  }[]
+  catalog_error: string | null
+  mcp_endpoints: string[]
+  supports_triage: boolean
 }
 
 export interface ApiKeyInfo {
@@ -568,6 +600,24 @@ export const api = {
     delete: (id: string) => deleteJSON(`/integrations/${id}`),
     healthCheck: (id: string) => postJSON<{ healthy: boolean; message: string; details: Record<string, unknown> | null }>(`/integrations/${id}/health`, {}),
   },
+  aiConnections: {
+    list: () => fetchJSON<Integration[]>('/ai/settings/connections'),
+    models: (config: Record<string, unknown>, connection_id: string | null) =>
+      postJSON<{ models: string[]; source: 'endpoint' | 'catalog' }>(
+        '/ai/settings/connections/models', { config, connection_id },
+      ),
+    create: (data: { integration_type: string; name: string; config: Record<string, unknown> }) =>
+      postJSON<Integration>('/ai/settings/connections', data),
+    update: (id: string, data: { name?: string; config?: Record<string, unknown>; enabled?: boolean }) =>
+      patchJSON<Integration>(`/ai/settings/connections/${id}`, data),
+    delete: (id: string) => deleteJSON(`/ai/settings/connections/${id}`),
+    healthCheck: (id: string) =>
+      postJSON<{ healthy: boolean; message: string }>(`/ai/settings/connections/${id}/health`, {}),
+  },
+  aiSettings: {
+    get: () => fetchJSON<AiSettings>('/ai/settings'),
+    updatePolicy: (policy: TriagePolicy) => putJSON<TriagePolicy>('/ai/settings/policy', { ...policy }),
+  },
   apiKeys: {
     list: () => fetchJSON<ApiKeyInfo[]>('/api-keys'),
     create: (data: { name: string }) => postJSON<ApiKeyInfo>('/api-keys', data),
@@ -599,6 +649,14 @@ export const api = {
       return fetchJSON<{ incidents: Incident2[]; total: number }>(`/incidents${q ? `?${q}` : ''}`)
     },
     get: (id: string) => fetchJSON<Incident2>(`/incidents/${id}`),
+    triageAgents: (id: string) =>
+      fetchJSON<{ agents: { id: string; description: string }[]; default_agent: string | null; models?: string[] }>(
+        `/incidents/${id}/triage/agents`,
+      ),
+    triage: (id: string, agentId?: string, model?: string) =>
+      postJSON<{ submission_id: string; run_id: string }>(
+        `/incidents/${id}/triage`, { agent_id: agentId, model },
+      ),
     create: (data: {
       title: string
       severity?: string

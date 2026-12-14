@@ -35,6 +35,7 @@ class Permission(StrEnum):
 
     # AI
     AI_USE = "ai:use"
+    AI_MANAGE = "ai:manage"
 
     # Admin
     ANALYSTS_MANAGE = "analysts:manage"

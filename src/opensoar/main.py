@@ -1,27 +1,29 @@
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import FileResponse
 
-from opensoar.middleware.metrics import MetricsMiddleware
-from opensoar.middleware.rate_limit import RateLimitMiddleware
-from opensoar.api.ai import router as ai_router
-from opensoar.api.ai_dedup import router as ai_dedup_router
 from opensoar.api.actions import router as actions_router
 from opensoar.api.activities import router as activities_router
 from opensoar.api.admin_retention import router as admin_retention_router
+from opensoar.api.ai import router as ai_router
+from opensoar.api.ai_dedup import router as ai_dedup_router
+from opensoar.api.ai_settings import router as ai_settings_router
 from opensoar.api.alerts import router as alerts_router
 from opensoar.api.api_keys import router as api_keys_router
 from opensoar.api.auth import router as auth_router
 from opensoar.api.dashboard import router as dashboard_router
 from opensoar.api.health import router as health_router
 from opensoar.api.incident_templates import router as incident_templates_router
+from opensoar.api.incident_triage import router as incident_triage_router
 from opensoar.api.incidents import router as incidents_router
+from opensoar.api.integrations import ai_connections_router
 from opensoar.api.integrations import router as integrations_router
 from opensoar.api.metrics import router as metrics_router
 from opensoar.api.observables import router as observables_router
@@ -33,6 +35,8 @@ from opensoar.core.registry import PlaybookRegistry
 from opensoar.core.triggers import TriggerEngine
 from opensoar.db import async_session
 from opensoar.logging_context import CorrelationIdFilter
+from opensoar.middleware.metrics import MetricsMiddleware
+from opensoar.middleware.rate_limit import RateLimitMiddleware
 from opensoar.plugins import configure_local_auth, initialize_plugin_state, load_optional_plugins
 
 logging.basicConfig(
@@ -116,10 +120,13 @@ app.include_router(activities_router, prefix="/api/v1")
 app.include_router(playbooks_router, prefix="/api/v1")
 app.include_router(runs_router, prefix="/api/v1")
 app.include_router(incidents_router, prefix="/api/v1")
+app.include_router(incident_triage_router, prefix="/api/v1")
 app.include_router(incident_templates_router, prefix="/api/v1")
 app.include_router(integrations_router, prefix="/api/v1")
 app.include_router(observables_router, prefix="/api/v1")
 app.include_router(ai_router, prefix="/api/v1")
+app.include_router(ai_settings_router, prefix="/api/v1")
+app.include_router(ai_connections_router, prefix="/api/v1")
 app.include_router(ai_dedup_router, prefix="/api/v1")
 app.include_router(actions_router, prefix="/api/v1")
 app.include_router(api_keys_router, prefix="/api/v1")
@@ -133,7 +140,9 @@ app.include_router(metrics_router)
 load_optional_plugins(app)
 
 # ── Static UI serving (production Docker build) ─────────────────────
-STATIC_DIR = Path(__file__).resolve().parent.parent.parent / "static"
+STATIC_DIR = Path(
+    os.getenv("STATIC_DIR", str(Path(__file__).resolve().parent.parent.parent / "static"))
+).resolve()
 
 if STATIC_DIR.exists():
     logger.info(f"Serving static UI from {STATIC_DIR}")
@@ -142,8 +151,10 @@ if STATIC_DIR.exists():
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
         """SPA fallback — serve index.html for all non-API routes."""
-        file_path = STATIC_DIR / full_path
-        if file_path.is_file():
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        file_path = (STATIC_DIR / full_path).resolve()
+        if file_path.is_relative_to(STATIC_DIR) and file_path.is_file():
             return FileResponse(file_path)
         return FileResponse(STATIC_DIR / "index.html")
 else:

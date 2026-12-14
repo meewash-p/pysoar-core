@@ -25,12 +25,11 @@ async def _auto_enrich(session: AsyncSession, alert: Alert) -> None:
         # and so the celery_app import only happens once we have work to do.
         from opensoar.worker import enrichment as enrichment_mod
 
-        new_rows = await enrichment_mod.materialise_observables_for_alert(
-            session, alert
-        )
-        await enrichment_mod.schedule_enrichment_for_alert(
-            session, alert, new_rows
-        )
+        async with session.begin_nested():
+            new_rows = await enrichment_mod.materialise_observables_for_alert(
+                session, alert
+            )
+            await enrichment_mod.schedule_enrichment_for_alert(session, alert, new_rows)
     # Ingest-path safety net (issue #66): enrichment is a best-effort side
     # effect and must never block alert creation, even when the enrichment
     # subsystem's own safety nets leak something novel. Logged loudly so the

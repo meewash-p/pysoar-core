@@ -1,0 +1,37 @@
+name: opensoar
+
+x-opensoar: &opensoar
+  build:
+    context: .
+    target: deploy
+  image: opensoar:postgres
+  environment:
+    DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to your PostgreSQL URL}
+    JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+    API_KEY_SECRET: ${API_KEY_SECRET:?Set API_KEY_SECRET}
+    PLAYBOOK_DIRS: /app/playbooks
+    TRIAGE_AGENT_DIR: ${TRIAGE_AGENT_DIR:-/app/examples/triage}
+  stop_grace_period: 35s
+
+services:
+  api:
+    <<: *opensoar
+    command: ["python", "-m", "opensoar.runner", "api"]
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import json, urllib.request; response = urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=2); raise SystemExit(json.load(response)['status'] != 'ok')",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+
+  worker:
+    <<: *opensoar
+    command: ["python", "-m", "opensoar.runner", "worker"]

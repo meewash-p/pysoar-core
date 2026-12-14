@@ -4,9 +4,11 @@ import importlib
 import importlib.util
 import logging
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, or_
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from opensoar.core.decorators import RegisteredPlaybook, get_playbook_registry
@@ -149,32 +151,41 @@ class PlaybookRegistry:
 
     async def sync_to_db(self, session: AsyncSession) -> None:
         registry = get_playbook_registry()
-
-        for name, pb in registry.items():
-            result = await session.execute(
-                select(PlaybookDefinition).where(PlaybookDefinition.name == name)
-            )
-            existing = result.scalar_one_or_none()
-
-            if existing:
-                existing.module_path = pb.module
-                existing.function_name = pb.func.__name__
-                existing.trigger_type = pb.meta.trigger
-                existing.trigger_config = pb.meta.conditions
-                existing.description = pb.meta.description
-                existing.execution_order = pb.meta.order
-            else:
-                definition = PlaybookDefinition(
-                    name=name,
-                    description=pb.meta.description,
-                    execution_order=pb.meta.order,
-                    module_path=pb.module,
-                    function_name=pb.func.__name__,
-                    trigger_type=pb.meta.trigger,
-                    trigger_config=pb.meta.conditions,
-                    enabled=pb.meta.enabled,
-                )
-                session.add(definition)
-
-        await session.commit()
+        await self.sync_definitions(session, registry.values())
         logger.info(f"Synced {len(registry)} playbook definition(s) to database")
+
+    @staticmethod
+    async def sync_definitions(
+        session: AsyncSession, playbooks: Iterable[RegisteredPlaybook]
+    ) -> None:
+        definitions = {pb.meta.name: pb for pb in playbooks}
+        if definitions:
+            rows = [
+                {
+                    "name": name,
+                    "description": pb.meta.description,
+                    "execution_order": pb.meta.order,
+                    "module_path": pb.module,
+                    "function_name": pb.func.__name__,
+                    "trigger_type": pb.meta.trigger,
+                    "trigger_config": pb.meta.conditions,
+                    "enabled": pb.meta.enabled,
+                }
+                for name, pb in sorted(definitions.items())
+            ]
+            statement = insert(PlaybookDefinition).values(rows)
+            # Keep database-owned settings such as enabled, partner, and tenant.
+            updates = {
+                key: statement.excluded[key] for key in rows[0] if key not in {"name", "enabled"}
+            }
+            await session.execute(
+                statement.on_conflict_do_update(
+                    index_elements=[PlaybookDefinition.name],
+                    set_={**updates, "updated_at": func.now()},
+                    where=or_(*(
+                        getattr(PlaybookDefinition, key).is_distinct_from(value)
+                        for key, value in updates.items()
+                    )),
+                )
+            )
+        await session.commit()

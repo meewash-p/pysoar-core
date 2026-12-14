@@ -34,5 +34,7 @@ class IntegrationResponse(BaseModel):
     health_status: str | None = None
     last_health_check: datetime | None = None
     created_at: datetime
+    mcp_config: dict[str, Any] | None = None
+    provider_config: dict[str, Any] | None = None
 
     model_config = {"from_attributes": True}

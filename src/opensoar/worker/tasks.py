@@ -4,9 +4,12 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 from celery import Task
 
+from opensoar.triage.contracts import TriageInput
 from opensoar.worker.celery_app import celery_app
 from opensoar.worker.routing import (
     QUEUE_DEFAULT,
@@ -61,42 +64,125 @@ def _run_async(coro):
         return asyncio.run(coro)
 
 
-async def _execute(playbook_name: str, alert_id: str | None) -> dict:
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+@asynccontextmanager
+async def _submission_lock(connection, submission_id: uuid.UUID):
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+
+    key = int.from_bytes(submission_id.bytes[:8], "big", signed=True)
+    await connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": key})
+    await connection.commit()
+    try:
+        yield
+    finally:
+        try:
+            await connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+            await connection.commit()
+        except SQLAlchemyError:
+            logger.warning("Could not release playbook submission lock %s", submission_id)
+
+
+@asynccontextmanager
+async def _playbook_session(session_factory=None, *, submission_id: uuid.UUID | None = None):
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
     from opensoar.config import settings
-    from opensoar.core.decorators import get_playbook_registry
+
+    if session_factory is not None:
+        if submission_id is not None:
+            raise ValueError("Durable playbooks require a dedicated database connection")
+        async with session_factory() as session:
+            yield session
+        return
+
+    engine = create_async_engine(settings.database_url)
+    try:
+        if submission_id is None:
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                yield session
+        else:
+            async with (
+                engine.connect() as connection,
+                _submission_lock(connection, submission_id),
+                AsyncSession(connection, expire_on_commit=False) as session,
+            ):
+                yield session
+    finally:
+        await engine.dispose()
+
+
+async def _run_playbook(
+    executor,
+    playbook,
+    alert_id: uuid.UUID | None,
+    submission_id: uuid.UUID | None,
+    *,
+    sequence_id: uuid.UUID | None = None,
+    position: int | None = None,
+    total: int | None = None,
+    manual_input: dict | None = None,
+):
+    from opensoar.core.executor import INTERRUPTED_RUN_ERROR
+    from opensoar.models.playbook_run import PlaybookRun
+    from opensoar.worker.queue import run_id_for
+
+    run_id = None
+    if submission_id is not None:
+        run_id = run_id_for(submission_id, position or 1)
+        previous = await executor.session.get(PlaybookRun, run_id)
+        if previous is not None:
+            if previous.status == "running":
+                previous.status = "interrupted"
+                previous.error = INTERRUPTED_RUN_ERROR
+                previous.finished_at = datetime.now(UTC)
+                await executor.session.commit()
+            return previous
+
+    return await executor.execute(
+        playbook,
+        alert_id=alert_id,
+        manual_input=manual_input,
+        sequence_id=sequence_id,
+        sequence_position=position,
+        sequence_total=total,
+        run_id=run_id,
+        celery_task_id=str(submission_id) if submission_id else None,
+    )
+
+
+async def _execute(
+    playbook_name: str,
+    alert_id: str | None,
+    *,
+    submission_id: uuid.UUID | None = None,
+    triage_input: TriageInput | None = None,
+) -> dict:
+    from opensoar.config import settings
     from opensoar.core.executor import PlaybookExecutor
     from opensoar.core.registry import PlaybookRegistry
 
-    registry = PlaybookRegistry(settings.playbook_directories)
-    registry.discover()
+    if triage_input is not None:
+        if submission_id is None or alert_id is not None:
+            raise ValueError("Start AI triage from an incident")
+        from opensoar.triage.playbook import TRIAGE_PLAYBOOK
 
-    pb_registry = get_playbook_registry()
-    pb = pb_registry.get(playbook_name)
-    if not pb:
-        raise ValueError(f"Playbook '{playbook_name}' not found in registry")
+        playbook = TRIAGE_PLAYBOOK
+    else:
+        playbooks = PlaybookRegistry(settings.playbook_directories).discover()
+        playbook = playbooks.get(playbook_name)
+        if playbook is None:
+            raise ValueError(f"Playbook '{playbook_name}' not found in registry")
 
-    engine = create_async_engine(settings.database_url)
-    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-
-    async with session_factory() as session:
-        await registry.sync_to_db(session)
-
-        executor = PlaybookExecutor(session)
-        run = await executor.execute(
-            pb,
-            alert_id=uuid.UUID(alert_id) if alert_id else None,
+    async with _playbook_session(submission_id=submission_id) as session:
+        await PlaybookRegistry.sync_definitions(session, [playbook])
+        run = await _run_playbook(
+            PlaybookExecutor(session),
+            playbook,
+            uuid.UUID(alert_id) if alert_id else None,
+            submission_id,
+            manual_input=triage_input.model_dump() if triage_input is not None else None,
         )
-
-        result = {
-            "run_id": str(run.id),
-            "status": run.status,
-            "error": run.error,
-        }
-
-    await engine.dispose()
-    return result
+        return {"run_id": str(run.id), "status": run.status, "error": run.error}
 
 
 async def _execute_sequence(
@@ -104,45 +190,40 @@ async def _execute_sequence(
     alert_id: str | None,
     *,
     session_factory: Callable | None = None,
+    submission_id: uuid.UUID | None = None,
 ) -> dict:
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
     from opensoar.config import settings
-    from opensoar.core.decorators import get_playbook_registry
     from opensoar.core.executor import PlaybookExecutor
     from opensoar.core.registry import PlaybookRegistry
 
     registry = PlaybookRegistry(settings.playbook_directories)
-    registry.discover()
-
-    pb_registry = get_playbook_registry()
-    sequence_id = uuid.uuid4()
-    engine = None
-    if session_factory is None:
-        engine = create_async_engine(settings.database_url)
-        session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    playbooks = registry.discover()
+    sequence_id = submission_id or uuid.uuid4()
+    alert_uuid = uuid.UUID(alert_id) if alert_id else None
 
     results = []
-    async with session_factory() as session:
-        await registry.sync_to_db(session)
+    async with _playbook_session(session_factory, submission_id=submission_id) as session:
+        await registry.sync_definitions(
+            session, (playbooks[name] for name in playbook_names if name in playbooks)
+        )
         executor = PlaybookExecutor(session)
 
-        for playbook_name in playbook_names:
-            position = len(results) + 1
-            pb = pb_registry.get(playbook_name)
-            if not pb:
-                raise ValueError(f"Playbook '{playbook_name}' not found in registry")
-
-            run = await executor.execute(
-                pb,
-                alert_id=uuid.UUID(alert_id) if alert_id else None,
+        for position, name in enumerate(playbook_names, start=1):
+            playbook = playbooks.get(name)
+            if playbook is None:
+                raise ValueError(f"Playbook '{name}' not found in registry")
+            run = await _run_playbook(
+                executor,
+                playbook,
+                alert_uuid,
+                submission_id,
                 sequence_id=sequence_id,
-                sequence_position=position,
-                sequence_total=len(playbook_names),
+                position=position,
+                total=len(playbook_names),
             )
             results.append(
                 {
-                    "playbook_name": playbook_name,
+                    "playbook_name": name,
                     "run_id": str(run.id),
                     "sequence_id": str(sequence_id),
                     "sequence_position": position,
@@ -151,13 +232,9 @@ async def _execute_sequence(
                     "error": run.error,
                 }
             )
-
-    if engine is not None:
-        await engine.dispose()
-    return {
-        "alert_id": alert_id,
-        "results": results,
-    }
+            if run.status == "interrupted":
+                break
+    return {"alert_id": alert_id, "results": results}
 
 
 @celery_app.task(
@@ -166,11 +243,26 @@ async def _execute_sequence(
     max_retries=3,
     base=_PlaybookRoutedTask,
 )
-def execute_playbook_task(self, playbook_name: str, alert_id: str | None = None) -> dict:
+def execute_playbook_task(
+    self,
+    playbook_name: str,
+    alert_id: str | None = None,
+    *,
+    submission_id: str | None = None,
+    triage_input: dict | None = None,
+) -> dict:
     logger.info(f"Executing playbook '{playbook_name}' (alert_id={alert_id})")
 
     try:
-        result = _run_async(_execute(playbook_name, alert_id))
+        if triage_input is not None:
+            result = _run_async(_execute(
+                playbook_name,
+                alert_id,
+                submission_id=uuid.UUID(submission_id) if submission_id else None,
+                triage_input=TriageInput.model_validate(triage_input),
+            ))
+        else:
+            result = _run_async(_execute(playbook_name, alert_id))
         logger.info(f"Playbook '{playbook_name}' finished: {result}")
         return result
     # Celery task retry path — playbooks execute arbitrary user code so any

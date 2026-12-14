@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Header, Request, Security
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Security
 from fastapi.security import APIKeyHeader
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -133,10 +133,10 @@ async def receive_alert(
 
     playbook_names = []
     if matches:
-        from opensoar.worker.tasks import execute_playbook_sequence_task
+        from opensoar.worker.queue import enqueue_sequence
 
         playbook_names = [pb.meta.name for pb in matches]
-        execute_playbook_sequence_task.delay(playbook_names, str(alert.id))
+        await enqueue_sequence(session, playbook_names, alert.id)
 
     await session.commit()
 
@@ -166,10 +166,10 @@ async def receive_elastic_alert(
 
     playbook_names = []
     if matches:
-        from opensoar.worker.tasks import execute_playbook_sequence_task
+        from opensoar.worker.queue import enqueue_sequence
 
         playbook_names = [pb.meta.name for pb in matches]
-        execute_playbook_sequence_task.delay(playbook_names, str(alert.id))
+        await enqueue_sequence(session, playbook_names, alert.id)
 
     await session.commit()
 

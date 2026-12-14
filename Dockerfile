@@ -2,20 +2,20 @@
 FROM python:3.12-slim AS base
 
 WORKDIR /app
+ENV PATH="/app/.venv/bin:${PATH}"
 
 RUN pip install uv
 
 COPY pyproject.toml uv.lock README.md ./
-RUN uv pip install --system .
+RUN uv sync --locked --no-dev --no-install-project
 
 COPY src/ ./src/
 COPY playbooks/ ./playbooks/
+COPY examples/triage/ ./examples/triage/
 COPY migrations/ ./migrations/
 COPY alembic.ini ./
 
-# Reinstall after copying the source tree so the runtime package in
-# site-packages stays aligned with the current checkout.
-RUN uv pip install --system --reinstall .
+RUN uv sync --locked --no-dev --no-editable
 
 # Create non-root user for running services
 RUN groupadd -r opensoar && useradd -r -g opensoar -d /app -s /sbin/nologin opensoar \
@@ -41,7 +41,11 @@ CMD ["alembic", "upgrade", "head"]
 FROM node:20-alpine AS ui-build
 WORKDIR /app
 COPY ui/package*.json ./
-RUN npm ci --legacy-peer-deps
+RUN npm ci --include=dev --legacy-peer-deps \
+    && test -x node_modules/.bin/tsc || { \
+        echo "UI dependencies are incomplete; check build network access to registry.npmjs.org." >&2; \
+        exit 1; \
+    }
 COPY ui/ .
 RUN npm run build
 
@@ -50,3 +54,13 @@ COPY --from=ui-build /app/dist /usr/share/nginx/html
 COPY ui/nginx.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
+
+# Default image for the API, UI, and PostgreSQL workers.
+FROM base AS deploy
+ARG INSTALL_TRIAGE=1
+RUN if [ "$INSTALL_TRIAGE" = 1 ]; then uv sync --locked --no-dev --no-editable --extra triage; fi
+COPY --from=ui-build --chown=opensoar:opensoar /app/dist /app/static
+ENV QUEUE_BACKEND=postgres STATIC_DIR=/app/static
+USER opensoar
+EXPOSE 8000
+CMD ["python", "-m", "opensoar.runner"]

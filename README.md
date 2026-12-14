@@ -47,6 +47,10 @@ Docs: [docs.opensoar.app](https://docs.opensoar.app)
 
 Self-hosted packaging: [deploy/README.md](deploy/README.md)
 
+For deployments with an existing PostgreSQL database, the same Dockerfile has a
+[`deploy` target](docs/docs/deployment/docker.md#postgresql-only-image) that runs
+the API, UI, and workers in one container without Redis.
+
 ---
 
 ## Why OpenSOAR?

@@ -142,7 +142,7 @@ async def add_enrichment(
     analyst: Analyst = Depends(require_permission(Permission.OBSERVABLES_MANAGE)),
 ):
     result = await session.execute(
-        select(Observable).where(Observable.id == observable_id)
+        select(Observable).where(Observable.id == observable_id).with_for_update()
     )
     obs = result.scalar_one_or_none()
     if not obs:
@@ -189,7 +189,7 @@ async def invalidate_observable_enrichment(
     before any state changes.
     """
     result = await session.execute(
-        select(Observable).where(Observable.id == observable_id)
+        select(Observable).where(Observable.id == observable_id).with_for_update()
     )
     obs = result.scalar_one_or_none()
     if not obs:
@@ -205,7 +205,7 @@ async def invalidate_observable_enrichment(
         session=session,
     )
 
-    cache = _cache_module.get_default_cache()
+    cache = _cache_module.get_request_cache(session)
     cleared = await cache.invalidate(source, obs.type, obs.value)
 
     # Remove any stored enrichment entries for this source from the JSONB list.

@@ -14,9 +14,13 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import wraps
 from typing import Any, Protocol
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +28,7 @@ CACHE_KEY_PREFIX = "opensoar:enrichment:"
 
 
 class CacheBackend(Protocol):
-    """Minimal async KV interface — Redis or in-memory fake both satisfy it."""
+    """Minimal async KV interface implemented by Redis, PostgreSQL, or tests."""
 
     async def get(self, key: str) -> str | None: ...
     async def set(self, key: str, value: str, ttl_seconds: int) -> None: ...
@@ -110,6 +114,77 @@ class RedisCacheBackend:
             await client.delete(key)
             deleted += 1
         return deleted
+
+
+class PostgresCacheBackend:
+    """Cross-process TTL cache stored alongside the PostgreSQL queue."""
+
+    def __init__(self, session: AsyncSession | None = None) -> None:
+        self.session = session
+
+    @asynccontextmanager
+    async def _transaction(self):
+        if self.session is not None:
+            async with self.session.begin_nested():
+                yield self.session
+            return
+
+        from opensoar.db import async_session
+
+        async with async_session.begin() as session:
+            yield session
+
+    async def get(self, key: str) -> str | None:
+        async with self._transaction() as session:
+            return await session.scalar(
+                text(
+                    "SELECT value FROM opensoar_queue.os_cache "
+                    "WHERE key = :key AND expires_at > now()"
+                ),
+                {"key": key},
+            )
+
+    async def set(self, key: str, value: str, ttl_seconds: int) -> None:
+        async with self._transaction() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO opensoar_queue.os_cache (key, value, expires_at) "
+                    "VALUES (:key, :value, now() + (:ttl * interval '1 second')) "
+                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "
+                    "expires_at = EXCLUDED.expires_at"
+                ),
+                {"key": key, "value": value, "ttl": max(0, ttl_seconds)},
+            )
+
+    async def delete(self, key: str) -> None:
+        async with self._transaction() as session:
+            await session.execute(
+                text("DELETE FROM opensoar_queue.os_cache WHERE key = :key"),
+                {"key": key},
+            )
+
+    async def delete_prefix(self, prefix: str) -> int:
+        async with self._transaction() as session:
+            result = await session.execute(
+                text(
+                    "DELETE FROM opensoar_queue.os_cache "
+                    "WHERE left(key, length(:prefix)) = :prefix"
+                ),
+                {"prefix": prefix},
+            )
+            return result.rowcount or 0
+
+    async def cleanup_expired(self, batch_size: int = 10000) -> int:
+        async with self._transaction() as session:
+            result = await session.execute(
+                text(
+                    "DELETE FROM opensoar_queue.os_cache WHERE ctid IN ("
+                    "SELECT ctid FROM opensoar_queue.os_cache "
+                    "WHERE expires_at <= now() LIMIT :batch_size)"
+                ),
+                {"batch_size": batch_size},
+            )
+            return result.rowcount or 0
 
 
 @dataclass
@@ -260,21 +335,25 @@ _default_cache: EnrichmentCache | None = None
 
 
 def get_default_cache() -> EnrichmentCache:
-    """Return a process-wide cache. Redis-backed in prod, in-memory otherwise."""
+    """Return the configured cross-process cache."""
     global _default_cache
     if _default_cache is not None:
         return _default_cache
     try:
         from opensoar.config import settings
 
-        backend: CacheBackend = RedisCacheBackend(settings.redis_url)
+        backend: CacheBackend = (
+            PostgresCacheBackend()
+            if settings.queue_backend == "postgres"
+            else RedisCacheBackend(settings.redis_url)
+        )
     # Realistic failure modes when constructing the Redis client proxy:
     # ImportError (redis package missing), ValueError (malformed URL),
     # OSError (DNS lookup fails during URL parsing). Anything else is a
     # bug we want to see.
     except (ImportError, ValueError, OSError):  # pragma: no cover - defensive fallback
         logger.exception(
-            "enrichment_cache.redis_unavailable falling back to in-memory"
+            "enrichment_cache.backend_unavailable falling back to in-memory"
         )
         backend = InMemoryCacheBackend()
     _default_cache = EnrichmentCache(backend=backend)
@@ -285,6 +364,15 @@ def reset_default_cache() -> None:
     """Reset the module-level singleton. Intended for tests."""
     global _default_cache
     _default_cache = None
+
+
+def get_request_cache(session: AsyncSession) -> EnrichmentCache:
+    from opensoar.config import settings
+
+    cache = get_default_cache()
+    if settings.queue_backend == "postgres":
+        return EnrichmentCache(PostgresCacheBackend(session), metrics=cache.metrics)
+    return cache
 
 
 # ── Decorator helper ────────────────────────────────────────────────

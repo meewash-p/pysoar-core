@@ -12,8 +12,6 @@ from opensoar.auth.jwt import get_current_analyst
 from opensoar.auth.rbac import Permission, require_permission
 from opensoar.comments.mentions import parse_mention_tokens
 from opensoar.comments.resolver import ResolvedMention, resolve_mentions
-from opensoar.notifications import MentionNotification, dispatch_mention_notifications
-from opensoar.plugins import apply_tenant_access_query, enforce_tenant_access
 from opensoar.models.activity import Activity
 from opensoar.models.alert import Alert
 from opensoar.models.analyst import Analyst
@@ -22,6 +20,8 @@ from opensoar.models.incident_alert import IncidentAlert
 from opensoar.models.incident_template import IncidentTemplate
 from opensoar.models.observable import Observable
 from opensoar.models.playbook import PlaybookDefinition
+from opensoar.notifications import MentionNotification, dispatch_mention_notifications
+from opensoar.plugins import apply_tenant_access_query, enforce_tenant_access
 from opensoar.schemas.activity import (
     ActivityList,
     ActivityResponse,
@@ -259,10 +259,23 @@ async def create_incident(
         detail=_incident_activity_detail("incident_created", incident.title),
         metadata_json=metadata,
     )
+    from opensoar.config import settings
+
+    if (
+        template is not None
+        and template.playbook_ids
+        and settings.queue_backend == "postgres"
+    ):
+        await _trigger_template_playbooks(session, template)
+
     await session.commit()
     await session.refresh(incident)
 
-    if template is not None and template.playbook_ids:
+    if (
+        template is not None
+        and template.playbook_ids
+        and settings.queue_backend == "celery"
+    ):
         await _trigger_template_playbooks(session, template)
 
     return await _incident_response(session, incident)
@@ -271,8 +284,9 @@ async def create_incident(
 async def _trigger_template_playbooks(
     session: AsyncSession, template: IncidentTemplate
 ) -> None:
-    """Dispatch the playbooks listed on a template via the Celery worker."""
-    from opensoar.worker.tasks import execute_playbook_task
+    """Dispatch the playbooks listed on a template."""
+    from opensoar.triage.contracts import TRIAGE_TRIGGER
+    from opensoar.worker.queue import enqueue_playbook
 
     ids: list[uuid.UUID] = []
     for raw in template.playbook_ids or []:
@@ -288,9 +302,9 @@ async def _trigger_template_playbooks(
     playbooks = {pb.id: pb for pb in result.scalars().all()}
     for pid in ids:
         pb = playbooks.get(pid)
-        if pb is None:
+        if pb is None or pb.trigger_type == TRIAGE_TRIGGER:
             continue
-        execute_playbook_task.delay(pb.name, None)
+        await enqueue_playbook(session, pb.name)
 
 
 @router.get("/{incident_id}", response_model=IncidentResponse)

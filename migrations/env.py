@@ -2,14 +2,13 @@ import asyncio
 from logging.config import fileConfig
 from pathlib import Path
 
+from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-from alembic import context
-
+import opensoar.models  # noqa: F401 — ensure all models are imported
 from opensoar.config import settings
 from opensoar.db import Base
-import opensoar.models  # noqa: F401 — ensure all models are imported
 from opensoar.plugins import (
     configure_alembic_version_locations,
     get_plugin_migration_config,
@@ -17,7 +16,7 @@ from opensoar.plugins import (
 )
 
 config = context.config
-config.set_main_option("sqlalchemy.url", settings.database_url)
+config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
 
 import_optional_plugin_models()
 plugin_migration_config = get_plugin_migration_config()
@@ -27,7 +26,8 @@ configure_alembic_version_locations(
     plugin_version_locations=plugin_migration_config.version_locations,
 )
 
-if config.config_file_name is not None:
+if config.config_file_name is not None and config.attributes.get("connection") is None:
+    # Keep application loggers when migrations run inside a worker or API process.
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
@@ -67,6 +67,10 @@ async def run_async_migrations():
 
 
 def run_migrations_online() -> None:
+    connection = config.attributes.get("connection")
+    if connection is not None:
+        do_run_migrations(connection)
+        return
     asyncio.run(run_async_migrations())
 
 

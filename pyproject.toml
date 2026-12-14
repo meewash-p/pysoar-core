@@ -13,6 +13,7 @@ dependencies = [
     "alembic>=1.14.0",
     "celery[redis]>=5.4.0",
     "redis>=5.2.0",
+    "pgqueuer[asyncpg]==2.3.1",
     "pydantic>=2.10.0",
     "pydantic-settings>=2.7.0",
     "aiohttp>=3.11.0",
@@ -26,6 +27,10 @@ dependencies = [
 opensoar-bootstrap-admin = "opensoar.bootstrap_admin:main"
 
 [project.optional-dependencies]
+triage = [
+    "langchain[mcp,openai]==1.5.3",
+    "PyYAML>=6,<7",
+]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.25.0",
@@ -49,3 +54,6 @@ testpaths = ["tests"]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
