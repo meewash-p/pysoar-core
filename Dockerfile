@@ -11,6 +11,7 @@ RUN uv sync --locked --no-dev --no-install-project
 
 COPY src/ ./src/
 COPY playbooks/ ./playbooks/
+COPY examples/triage/ ./examples/triage/
 COPY migrations/ ./migrations/
 COPY alembic.ini ./
 

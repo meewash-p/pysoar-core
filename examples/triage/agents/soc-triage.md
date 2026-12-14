@@ -1,6 +1,6 @@
 ---
 description: Assess an incident using linked alerts and known indicators.
-model: openai:replace-with-approved-model
+model: openai:gpt-4o-mini
 skills: [severity-rubric]
 ---
 

@@ -16,10 +16,11 @@ models, MCP connections, and triage permissions in PostgreSQL.
 
 | Environment variable | Used for |
 | --- | --- |
-| `OPENAI_API_KEY` | Upstream OpenAI features and incident triage's fallback when there is no enabled saved provider. The fallback uses the model in the mounted Markdown agent. |
+| `OPENAI_API_KEY` | Upstream OpenAI features and incident triage's fallback when there is no enabled saved provider. The fallback uses the model in the selected Markdown agent. |
 | `OPENAI_BASE_URL` (or `OPENAI_API_BASE`) | Optional OpenAI-compatible base URL for that triage fallback. |
 | `ANTHROPIC_API_KEY`, `OLLAMA_URL`, `LLM_MODEL` | Upstream AI features such as alert summarization. |
-| `TRIAGE_AGENT_DIR`, `TRIAGE_DEFAULT_AGENT` | Optional mounted Markdown profiles and the default profile ID. |
+| `TRIAGE_AGENT_DIR` | Optional override for the bundled `examples/triage` profiles directory. |
+| `TRIAGE_DEFAULT_AGENT` | Optional profile ID; defaults to the first loaded profile. |
 | `TRIAGE_LITELLM_URL` | The trusted LiteLLM endpoint used by an AI Triage Provider saved in Settings. |
 | `AI_TRIAGE_PROVIDER_ENDPOINTS` | JSON array of approved custom provider base URLs. Apply to API and worker. The former `TRIAGE_PROVIDER_ENDPOINTS` name remains accepted. |
 | `AI_TRIAGE_MCP_ENDPOINTS`, MCP bearer token variables | Approved MCP URLs and their credentials. The former `TRIAGE_MCP_ENDPOINTS` name remains accepted. |
@@ -79,40 +80,46 @@ completion, and run test triage to check function calling.
 The model and gateway must support OpenAI-compatible chat completions and
 function calling through a full exchange of tool calls and results.
 
-All listed models share the provider credential. The integration's model list
-takes precedence over the model in a Markdown profile. With no custom profile directory,
-the integration enables the built-in `soc-triage` assistant. The token is stored
-with the connection in PostgreSQL and omitted from API responses. Editing the
-model list leaves the stored key in place. Enter a replacement key when
-changing the provider or Cloudflare endpoint.
+All listed models share the provider credential. The default
+`examples/triage/agents/soc-triage.md` profile is loaded automatically, and a
+saved provider's model list takes precedence over its Markdown model. The token
+is stored with the connection in PostgreSQL and omitted from API responses.
+Editing the model list leaves the stored key in place. Enter a replacement key
+when changing the provider or Cloudflare endpoint.
 
 ### Configure Markdown assistants
 
-1. Copy `examples/triage` into an operator-owned configuration directory.
-2. Set `model` in `agents/soc-triage.md` to an approved OpenAI model that supports
-   tool calling. If you use environment configuration, supply `OPENAI_API_KEY`
-   through your deployment secrets.
-3. Use the default deployment image. Mount the directory read-only
-   and set `TRIAGE_AGENT_DIR` to the mount path. For example:
+The default image includes `examples/triage`, and `TRIAGE_AGENT_DIR` defaults to
+that directory. No path configuration is required. Its `soc-triage` profile
+uses `gpt-4o-mini` when triage uses `OPENAI_API_KEY`; a saved AI Triage Provider's
+selected model takes precedence.
 
-   ```bash
-   docker build -t opensoar .
-   docker run --name opensoar -p 8000:8000 \
-     -e DATABASE_URL -e JWT_SECRET -e API_KEY_SECRET -e OPENAI_API_KEY \
-     -e TRIAGE_AGENT_DIR=/app/triage \
-     --mount "type=bind,src=$PWD/triage,dst=/app/triage,readonly" opensoar
-   ```
+To customize profiles and skills, copy `examples/triage` into an
+operator-owned configuration directory, edit the Markdown files, then mount it
+read-only and set `TRIAGE_AGENT_DIR` to the mount path. For example:
 
-In a split deployment, set `TRIAGE_AGENT_DIR` and mount the same directory in
-both containers. Give the worker access to the configured provider and MCP
-endpoints. For a Python or Celery install, install `pip install -e '.[triage]'`
-in the API and worker environments. Let older workers drain before enabling
-triage on a deployment that uses an existing queue. Update both the API and worker
-before submitting a triage run with an explicit model selection.
+```bash
+docker build -t opensoar .
+docker run --name opensoar -p 8000:8000 \
+  -e DATABASE_URL -e JWT_SECRET -e API_KEY_SECRET -e OPENAI_API_KEY \
+  -e TRIAGE_AGENT_DIR=/app/triage \
+  --mount "type=bind,src=$PWD/triage,dst=/app/triage,readonly" opensoar
+```
+
+In a split deployment, mount a custom directory at the same path in both the
+API and worker and set `TRIAGE_AGENT_DIR` in both. The default image already
+contains the default profiles in both roles. Give the worker access to the
+configured provider and MCP endpoints. For a Python or Celery install, install
+`pip install -e '.[triage]'` in the API and worker environments. Let older
+workers drain before enabling triage on a deployment that uses an existing
+queue. Update both the API and worker before submitting a triage run with an
+explicit model selection.
 
 Triage is available on core deployments without optional OpenSOAR plugins.
 It requires incident read and update, alert and observable read, AI use, and
-playbook execution permissions. Environment configuration requires `TRIAGE_AGENT_DIR`.
+playbook execution permissions. Environment configuration can use the bundled
+profile with `OPENAI_API_KEY`; `TRIAGE_AGENT_DIR` is needed only for a custom
+profile directory.
 
 ## Customize
 
@@ -155,7 +162,7 @@ lookups. Use **Run health check** to check that the server lists those tools.
 Each agent's Markdown controls which registered tools it receives. Use
 `tools: [inventory.lookup_host]` for a subset, omit `tools` for all approved
 lookups, or use `tools: []` for none. Skills supply instructions and do not
-grant tool access. The built-in assistant receives the approved lookups from
+grant tool access. The default assistant receives the approved lookups from
 enabled saved MCP servers. Limit worker egress to the approved destinations
 and apply a separate egress policy to MCP servers for their upstream calls.
 

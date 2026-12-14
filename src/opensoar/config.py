@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     )
     ollama_url: str | None = None
     llm_model: str | None = None
-    triage_agent_dir: str | None = None
+    triage_agent_dir: str | None = "examples/triage"
     triage_default_agent: str | None = None
     triage_litellm_url: str | None = None
     ai_triage_provider_endpoints: list[str] = Field(

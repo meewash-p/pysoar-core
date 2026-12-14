@@ -33,12 +33,11 @@ Celery workers still running, then stop those workers and start the new image
 against the same database. Enable `RETENTION_SCHEDULE_ENABLED=true` only if you
 want the PostgreSQL worker to run the daily retention purge.
 
-The image includes [optional AI incident triage](incident-triage.md). Set
-`--build-arg INSTALL_TRIAGE=0` to build without the agent dependencies.
-Use a Compose override to mount custom profiles and pass optional AI
-environment variables to both services. Compose reads its project `.env`
-for interpolation. Use the override's `environment` or `env_file` to pass
-those optional values to the containers.
+The image includes [AI incident triage](incident-triage.md), its default
+profiles under `/app/examples/triage`, and the agent dependencies. Set
+`--build-arg INSTALL_TRIAGE=0` to build without the agent dependencies. Set
+`TRIAGE_AGENT_DIR` and mount the same path in both services when using custom
+profiles. Compose reads its project `.env` for interpolation.
 
 ## Services
 

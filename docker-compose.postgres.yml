@@ -10,6 +10,7 @@ x-opensoar: &opensoar
     JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
     API_KEY_SECRET: ${API_KEY_SECRET:?Set API_KEY_SECRET}
     PLAYBOOK_DIRS: /app/playbooks
+    TRIAGE_AGENT_DIR: ${TRIAGE_AGENT_DIR:-/app/examples/triage}
   stop_grace_period: 35s
 
 services:

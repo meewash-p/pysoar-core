@@ -122,9 +122,11 @@ services:
       JWT_SECRET: ${JWT_SECRET:-test-secret-which-is-long-enough-for-hs256}
       API_KEY_SECRET: ${API_KEY_SECRET:-test-api-key-secret}
       PLAYBOOK_DIRS: /app/playbooks
+      TRIAGE_AGENT_DIR: ${TRIAGE_AGENT_DIR:-/app/examples/triage}
     volumes:
       - ./src:/app/src
       - ./playbooks:/app/playbooks
+      - ./examples/triage:/app/examples/triage:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -152,9 +154,11 @@ services:
       JWT_SECRET: ${JWT_SECRET:-test-secret-which-is-long-enough-for-hs256}
       API_KEY_SECRET: ${API_KEY_SECRET:-test-api-key-secret}
       PLAYBOOK_DIRS: /app/playbooks
+      TRIAGE_AGENT_DIR: ${TRIAGE_AGENT_DIR:-/app/examples/triage}
     volumes:
       - ./src:/app/src
       - ./playbooks:/app/playbooks
+      - ./examples/triage:/app/examples/triage:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -180,9 +184,11 @@ services:
       JWT_SECRET: ${JWT_SECRET:-test-secret-which-is-long-enough-for-hs256}
       API_KEY_SECRET: ${API_KEY_SECRET:-test-api-key-secret}
       PLAYBOOK_DIRS: /app/playbooks
+      TRIAGE_AGENT_DIR: ${TRIAGE_AGENT_DIR:-/app/examples/triage}
     volumes:
       - ./src:/app/src
       - ./playbooks:/app/playbooks
+      - ./examples/triage:/app/examples/triage:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
